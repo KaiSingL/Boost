@@ -201,6 +201,47 @@ body.mobile .log-wrapper {
   border-color: var(--accent-red);
 }
 
+/* Status / Error Banner */
+.status-banner {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  line-height: 1.4;
+  border-bottom: 1px solid var(--border-default);
+  background: rgba(244, 67, 54, 0.1);
+  color: var(--text-primary);
+  border-left: 3px solid var(--accent-red);
+  flex-shrink: 0;
+}
+
+.status-banner.warning {
+  background: rgba(255, 152, 0, 0.12);
+  border-left-color: var(--accent-amber);
+}
+
+.status-banner-text {
+  flex: 1;
+  word-break: break-word;
+}
+
+.status-banner-close {
+  background: transparent;
+  border: none;
+  color: var(--text-secondary);
+  cursor: pointer;
+  font-size: 16px;
+  line-height: 1;
+  padding: 0 2px;
+  flex-shrink: 0;
+}
+
+.status-banner-close:hover {
+  color: var(--text-primary);
+}
 /* LED Status Indicator */
 .led-indicator {
   display: inline-flex;

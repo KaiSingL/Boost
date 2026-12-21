@@ -53,6 +53,8 @@ let pendingJs = '';
 let pendingCss = '';
 // Track last saved/loaded chunked state per host to skip redundant re-encoding/writes
 let lastSavedSnapshot = null;
+let knownChunkCounts = null;
+let isSaving = false;
 
 // DOM elements
 const landing = document.getElementById('landing');
@@ -60,6 +62,9 @@ const editorView = document.getElementById('editor-view');
 const logView = document.getElementById('log-view');
 const scriptsListView = document.getElementById('scripts-list-view');
 const toolBar = document.getElementById('toolbar');
+const statusBanner = document.getElementById('status-banner');
+const statusBannerText = document.getElementById('status-banner-text');
+const statusBannerClose = document.getElementById('status-banner-close');
 const backBtn = document.getElementById('back-btn');
 const saveBtn = document.getElementById('save-btn');
 const reloadBtn = document.getElementById('reload-btn');
@@ -143,21 +148,95 @@ function encodeScript(script) {
   }
 }
 
-function decodeScript(encoded) {
-  if (!encoded) return '';
+function decodeScriptStrict(encoded) {
+  if (!encoded) return { ok: true, value: '' };
+  let bin;
   try {
-    const bin = atob(encoded);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    try {
-      return utf8Decoder.decode(bytes);
-    } catch (e) {
-      return bin; // Legacy Latin-1 fallback
-    }
+    bin = atob(encoded);
   } catch (e) {
-    console.warn('Decode failed:', e);
-    return encoded;
+    return { ok: false, value: '', error: `invalid base64 (${e.message || e})` };
   }
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  try {
+    return { ok: true, value: utf8Decoder.decode(bytes) };
+  } catch (e) {
+    return { ok: true, value: bin }; // Legacy Latin-1 fallback
+  }
+}
+
+function reconstructAndDecode(chunks, baseKey, expectedCount) {
+  if (!Number.isInteger(expectedCount) || expectedCount < 0) {
+    return { ok: false, value: '', error: `invalid chunk count (${expectedCount})` };
+  }
+  if (expectedCount === 0) return { ok: true, value: '' };
+
+  let encoded = '';
+  const missing = [];
+  for (let i = 0; i < expectedCount; i++) {
+    const chunk = chunks[`${baseKey}_${i}`];
+    if (typeof chunk !== 'string' || chunk.length === 0) {
+      missing.push(i);
+    } else {
+      encoded += chunk;
+    }
+  }
+  if (missing.length > 0) {
+    return {
+      ok: false,
+      value: '',
+      error: `missing ${missing.length}/${expectedCount} chunks (${missing.join(', ')})`
+    };
+  }
+  return decodeScriptStrict(encoded);
+}
+
+function isLegacyRecord(val) {
+  return Boolean(
+    val &&
+    typeof val === 'object' &&
+    !Array.isArray(val) &&
+    ('js' in val || 'css' in val || 'enabled' in val)
+  );
+}
+
+function formatStorageError(action, err) {
+  const msg = (err && err.message) ? err.message : String(err || 'Unknown storage error');
+  if (/MAX_WRITE_OPERATIONS|kMaxWriteOperations/i.test(msg)) {
+    return `${action} failed: storage write rate limit reached. Wait a few seconds and retry — your edits are still in the editor.`;
+  }
+  if (/QUOTA_BYTES_PER_ITEM|kQuotaBytesPerItem/i.test(msg)) {
+    return `${action} failed: item exceeded storage per-item quota — your edits are still in the editor.`;
+  }
+  if (/QUOTA_BYTES|kQuotaBytes|quota exceeded/i.test(msg)) {
+    return `${action} failed: extension local storage quota is full. Delete unused scripts or shorten this script — your edits are still in the editor.`;
+  }
+  return `${action} failed: ${msg}`;
+}
+
+function showBanner(message, type = 'error') {
+  if (!statusBanner || !statusBannerText) return;
+  statusBannerText.textContent = message;
+  statusBanner.classList.toggle('warning', type === 'warning');
+  statusBanner.style.display = 'flex';
+}
+
+function hideBanner() {
+  if (!statusBanner) return;
+  statusBanner.style.display = 'none';
+}
+
+if (statusBannerClose) {
+  statusBannerClose.addEventListener('click', hideBanner);
+}
+
+function reloadTabSafe(tabId) {
+  if (!tabId) return;
+  chrome.tabs.reload(tabId, () => {
+    if (chrome.runtime.lastError) {
+      log('popup', `Tab reload warning (${tabId}): ${chrome.runtime.lastError.message}`);
+    }
+  });
 }
 
 // Returns the numeric chunk keys (`<host>_js_<n>`, `<host>_css_<n>`) that exist
@@ -264,7 +343,11 @@ function updateThemeUI(theme, persist = true) {
 
   applyTheme(theme);
   if (persist) {
-    storageApi.set({ [THEME_STORAGE_KEY]: theme });
+    storageApi.set({ [THEME_STORAGE_KEY]: theme }, () => {
+      if (chrome.runtime.lastError) {
+        log('popup', `Theme save error: ${chrome.runtime.lastError.message}`);
+      }
+    });
   }
 }
 
@@ -510,6 +593,7 @@ function showEditor() {
 }
 
 function showLog() {
+  hideBanner();
   landing.classList.remove('active');
   editorView.classList.remove('active');
   logView.classList.remove('active');
@@ -528,6 +612,7 @@ function showLog() {
 }
 
 function showScriptsList() {
+  hideBanner();
   landing.classList.remove('active');
   editorView.classList.remove('active');
   logView.classList.remove('active');
@@ -595,15 +680,17 @@ reloadExtBtn.addEventListener('click', () => {
 clearBtn.addEventListener('click', clearLogs);
 
 toggleBtn.addEventListener('click', () => {
+  hideBanner();
   toggleScript(currentHost, isEnabled, (err, newState) => {
     if (err) {
       log('popup', `Toggle failed for ${currentHost}: ${err.message}`);
+      showBanner(formatStorageError('Toggle', err), 'error');
       return;
     }
     isEnabled = newState;
     updateStatusLED(isEnabled, hasContent);
     updateToggleButton(isEnabled);
-    chrome.tabs.reload(currentTabId);
+    reloadTabSafe(currentTabId);
   });
 });
 
@@ -625,12 +712,21 @@ function flashSaveButton(text, className, duration) {
 }
 
 saveBtn.addEventListener('click', () => {
+  if (isSaving || !currentHost) return;
+  isSaving = true;
+  saveBtn.disabled = true;
+  hideBanner();
+
   const jsCode = jsEditor ? jsEditor.getValue() : '';
   const cssCode = cssEditor ? cssEditor.getValue() : '';
-  
+
   saveData(currentHost, { js: jsCode, css: cssCode, enabled: isEnabled }, (err) => {
+    isSaving = false;
+    saveBtn.disabled = false;
+
     if (err) {
       log('popup', `Save failed for ${currentHost}: ${err.message}`);
+      showBanner(formatStorageError('Save', err), 'error');
       flashSaveButton('SAVE FAILED', 'save-failed', 2500);
     } else {
       log('popup', `Saved script for ${currentHost}`);
@@ -647,27 +743,27 @@ saveBtn.addEventListener('click', () => {
 
 reloadBtn.addEventListener('click', () => {
   if (currentTabId) {
-    chrome.tabs.reload(currentTabId);
+    reloadTabSafe(currentTabId);
     log('popup', `Reloaded tab ${currentTabId}`);
   }
 });
 
 enableReloadBtn.addEventListener('click', () => {
-  enableReloadBtn.style.display = 'none';
-  reloadBtn.style.display = 'flex';
+  hideBanner();
   log('popup', `Enabling script for ${currentHost}...`);
   toggleScript(currentHost, isEnabled, (err, newState) => {
     if (err) {
       log('popup', `Enable failed for ${currentHost}: ${err.message}`);
+      showBanner(formatStorageError('Enable', err), 'error');
       return;
     }
     isEnabled = newState;
+    enableReloadBtn.style.display = 'none';
+    reloadBtn.style.display = 'flex';
     updateStatusLED(isEnabled, hasContent);
     updateToggleButton(isEnabled);
     log('popup', `Script enabled for ${currentHost}, reloading page...`);
-    if (currentTabId) {
-      chrome.tabs.reload(currentTabId);
-    }
+    reloadTabSafe(currentTabId);
   });
 });
 
@@ -704,11 +800,12 @@ async function saveData(host, data, cb, options = {}) {
 
     let newJsChunks = lastSavedSnapshot && lastSavedSnapshot.host === host ? lastSavedSnapshot.jsChunks : 0;
     let newCssChunks = lastSavedSnapshot && lastSavedSnapshot.host === host ? lastSavedSnapshot.cssChunks : 0;
+    const prevJsChunks = knownChunkCounts && knownChunkCounts.host === host ? knownChunkCounts.jsChunks : newJsChunks;
+    const prevCssChunks = knownChunkCounts && knownChunkCounts.host === host ? knownChunkCounts.cssChunks : newCssChunks;
     const staleTrailingKeys = [];
 
     if (jsChanged) {
       const encodedJs = encodeScript(js);
-      const prevJsChunks = lastSavedSnapshot && lastSavedSnapshot.host === host ? lastSavedSnapshot.jsChunks : 0;
       newJsChunks = chunkIntoSets(`${host}_js`, encodedJs, sets);
       for (let i = newJsChunks; i < prevJsChunks; i++) {
         staleTrailingKeys.push(`${host}_js_${i}`);
@@ -717,7 +814,6 @@ async function saveData(host, data, cb, options = {}) {
 
     if (cssChanged) {
       const encodedCss = encodeScript(css);
-      const prevCssChunks = lastSavedSnapshot && lastSavedSnapshot.host === host ? lastSavedSnapshot.cssChunks : 0;
       newCssChunks = chunkIntoSets(`${host}_css`, encodedCss, sets);
       for (let i = newCssChunks; i < prevCssChunks; i++) {
         staleTrailingKeys.push(`${host}_css_${i}`);
@@ -767,6 +863,7 @@ async function saveData(host, data, cb, options = {}) {
 
     lastModified = sets[`${host}_modified`];
     lastSavedSnapshot = { host, js, css, jsChunks: newJsChunks, cssChunks: newCssChunks };
+    knownChunkCounts = { host, jsChunks: newJsChunks, cssChunks: newCssChunks };
     pendingJs = js;
     pendingCss = css;
 
@@ -787,89 +884,145 @@ async function saveData(host, data, cb, options = {}) {
   }
 }
 
+function applyLoadedState(host, js, css, enabled, snapshot) {
+  pendingJs = js;
+  pendingCss = css;
+  hasContent = js.trim().length > 0 || css.trim().length > 0;
+  lastSavedSnapshot = snapshot;
+  updateStatusLED(isEnabled = enabled, hasContent);
+  updateToggleButton(enabled);
+  updateTechnicalInfo(js, css);
+  updateLandingVisibility();
+}
+
+function migrateLegacyInPopup(host, oldData, callback) {
+  const js = typeof oldData.js === 'string' ? oldData.js : '';
+  const css = typeof oldData.css === 'string' ? oldData.css : '';
+  const enabled = oldData.enabled === true;
+
+  saveData(host, { js, css, enabled }, (err) => {
+    if (err) {
+      log('popup', `Migration failed for ${host}: ${err.message}`);
+      showBanner(formatStorageError('Legacy script migration', err), 'warning');
+      applyLoadedState(host, js, css, enabled, null);
+      callback({ js, css, enabled });
+      return;
+    }
+    storageApi.remove(host, () => {
+      if (chrome.runtime.lastError) {
+        log('popup', `Migration cleanup warning for ${host}: ${chrome.runtime.lastError.message}`);
+      } else {
+        log('popup', `Migrated legacy script for ${host}`);
+      }
+      applyLoadedState(host, js, css, enabled, lastSavedSnapshot);
+      callback({ js, css, enabled });
+    });
+  }, { forceAll: true });
+}
+
 function loadData(host, callback) {
-  // Batch 1: Get all metadata + chunk counts in one call (was 4 sequential calls)
-  storageApi.get([
-    host,
-    `${host}_enabled`,
-    `${host}_modified`,
-    `${host}_js_chunks`,
-    `${host}_css_chunks`
-  ], items => {
+  hideBanner();
+  const enabledKey = `${host}_enabled`;
+  const modifiedKey = `${host}_modified`;
+  const jsCountKey = `${host}_js_chunks`;
+  const cssCountKey = `${host}_css_chunks`;
+
+  // Batch 1: Get all metadata + chunk counts + legacy key in one call
+  storageApi.get([host, enabledKey, modifiedKey, jsCountKey, cssCountKey], items => {
     if (chrome.runtime.lastError) {
-      console.error('Boost load error:', chrome.runtime.lastError.message);
+      const msg = chrome.runtime.lastError.message;
+      console.error('Boost load error:', msg);
+      showBanner(formatStorageError('Load', chrome.runtime.lastError), 'error');
       callback({ js: '', css: '', enabled: false });
       return;
     }
 
-    // Handle legacy format migration (saveData replaces the legacy key)
-    if (items[host]) {
-      const oldData = items[host];
-      pendingJs = oldData.js || '';
-      pendingCss = oldData.css || '';
-      saveData(host, oldData, () => callback(oldData));
-      return;
-    }
+    const legacyData = isLegacyRecord(items[host]) ? items[host] : null;
 
-    const enabled = items[`${host}_enabled`] === true;
-    lastModified = items[`${host}_modified`] || null;
-    const jsChunkCount = items[`${host}_js_chunks`] || 0;
-    const cssChunkCount = items[`${host}_css_chunks`] || 0;
+    // Prefer chunked format if already present (idempotent against mid-migration close)
+    if (enabledKey in items) {
+      const enabled = items[enabledKey] === true;
+      lastModified = items[modifiedKey] || null;
+      const jsChunkCount = items[jsCountKey] === undefined ? 0 : items[jsCountKey];
+      const cssChunkCount = items[cssCountKey] === undefined ? 0 : items[cssCountKey];
 
-    // Build all chunk key arrays upfront
-    const chunkKeys = [];
-    for (let i = 0; i < jsChunkCount; i++) chunkKeys.push(`${host}_js_${i}`);
-    for (let i = 0; i < cssChunkCount; i++) chunkKeys.push(`${host}_css_${i}`);
+      const chunkKeys = [];
+      if (Number.isInteger(jsChunkCount) && jsChunkCount > 0) {
+        for (let i = 0; i < jsChunkCount; i++) chunkKeys.push(`${host}_js_${i}`);
+      }
+      if (Number.isInteger(cssChunkCount) && cssChunkCount > 0) {
+        for (let i = 0; i < cssChunkCount; i++) chunkKeys.push(`${host}_css_${i}`);
+      }
 
-    if (chunkKeys.length === 0) {
-      pendingJs = '';
-      pendingCss = '';
-      hasContent = false;
-      lastSavedSnapshot = { host, js: '', css: '', jsChunks: 0, cssChunks: 0 };
-      updateStatusLED(isEnabled = enabled, false);
-      updateToggleButton(enabled);
-      updateTechnicalInfo('', '');
-      updateLandingVisibility();
-      callback({ js: '', css: '', enabled });
-      return;
-    }
+      const finishChunked = (chunks) => {
+        const jsRes = reconstructAndDecode(chunks, `${host}_js`, jsChunkCount);
+        const cssRes = reconstructAndDecode(chunks, `${host}_css`, cssChunkCount);
 
-    // Batch 2: Get ALL JS+CSS chunks in one call (was 4 sequential calls)
-    storageApi.get(chunkKeys, chunks => {
-      if (chrome.runtime.lastError) {
-        console.error('Boost load error:', chrome.runtime.lastError.message);
-        callback({ js: '', css: '', enabled: false });
+        if ((!jsRes.ok || !cssRes.ok) && legacyData) {
+          // Recover from incomplete prior migration using intact legacy record
+          migrateLegacyInPopup(host, legacyData, callback);
+          return;
+        }
+
+        if (legacyData) {
+          // Chunked format is intact; clean up leftover legacy key safely
+          storageApi.remove(host, () => {
+            if (chrome.runtime.lastError) {
+              log('popup', `Legacy key cleanup warning for ${host}: ${chrome.runtime.lastError.message}`);
+            }
+          });
+        }
+
+        const issues = [];
+        if (!jsRes.ok) issues.push(`JS (${jsRes.error})`);
+        if (!cssRes.ok) issues.push(`CSS (${cssRes.error})`);
+
+        if (issues.length > 0) {
+          log('popup', `CORRUPT DATA for ${host}: ${issues.join('; ')}`);
+          showBanner(`Stored script data for ${host} is incomplete or corrupted: ${issues.join('; ')}. Injection is skipped for corrupt parts until re-saved.`, 'warning');
+        }
+
+        const js = jsRes.ok ? jsRes.value : '';
+        const css = cssRes.ok ? cssRes.value : '';
+        const safeJsCount = Number.isInteger(jsChunkCount) && jsChunkCount > 0 ? jsChunkCount : 0;
+        const safeCssCount = Number.isInteger(cssChunkCount) && cssChunkCount > 0 ? cssChunkCount : 0;
+        knownChunkCounts = { host, jsChunks: safeJsCount, cssChunks: safeCssCount };
+        const snapshot = issues.length === 0
+          ? { host, js, css, jsChunks: safeJsCount, cssChunks: safeCssCount }
+          : null;
+
+        applyLoadedState(host, js, css, enabled, snapshot);
+        callback({ js, css, enabled });
+      };
+
+      if (chunkKeys.length === 0) {
+        finishChunked({});
         return;
       }
 
-      // Reconstruct JS
-      let jsEncoded = '';
-      for (let i = 0; i < jsChunkCount; i++) {
-        const chunk = chunks[`${host}_js_${i}`];
-        if (chunk) jsEncoded += chunk;
-      }
+      // Batch 2: Get ALL JS+CSS chunks in one call
+      storageApi.get(chunkKeys, chunks => {
+        if (chrome.runtime.lastError) {
+          const msg = chrome.runtime.lastError.message;
+          console.error('Boost load error:', msg);
+          showBanner(formatStorageError('Load', chrome.runtime.lastError), 'error');
+          callback({ js: '', css: '', enabled: false });
+          return;
+        }
+        finishChunked(chunks);
+      });
+      return;
+    }
 
-      // Reconstruct CSS
-      let cssEncoded = '';
-      for (let i = 0; i < cssChunkCount; i++) {
-        const chunk = chunks[`${host}_css_${i}`];
-        if (chunk) cssEncoded += chunk;
-      }
+    if (legacyData) {
+      migrateLegacyInPopup(host, legacyData, callback);
+      return;
+    }
 
-      const js = decodeScript(jsEncoded);
-      const css = decodeScript(cssEncoded);
-      pendingJs = js;
-      pendingCss = css;
-      hasContent = js.trim().length > 0 || css.trim().length > 0;
-      lastSavedSnapshot = { host, js, css, jsChunks: jsChunkCount, cssChunks: cssChunkCount };
-
-      updateStatusLED(isEnabled = enabled, hasContent);
-      updateToggleButton(enabled);
-      updateTechnicalInfo(js, css);
-      updateLandingVisibility();
-
-      callback({ js, css, enabled });
-    });
+    lastModified = null;
+    knownChunkCounts = { host, jsChunks: 0, cssChunks: 0 };
+    applyLoadedState(host, '', '', false, { host, js: '', css: '', jsChunks: 0, cssChunks: 0 });
+    callback({ js: '', css: '', enabled: false });
   });
 }
 
@@ -978,6 +1131,9 @@ function deleteScript(host, cb) {
       if (lastSavedSnapshot && lastSavedSnapshot.host === host) {
         lastSavedSnapshot = null;
       }
+      if (knownChunkCounts && knownChunkCounts.host === host) {
+        knownChunkCounts = null;
+      }
       log('popup', `Deleted all data for ${host} (${keysToDelete.length} keys)`);
       cb();
     });
@@ -986,13 +1142,44 @@ function deleteScript(host, cb) {
 
 function toggleScript(host, currentState, cb) {
   const newState = !currentState;
-  storageApi.set({ [`${host}_enabled`]: newState }, () => {
+  const enabledKey = `${host}_enabled`;
+
+  // Guard against toggling an unmigrated legacy single-key record (writing only
+  // `${host}_enabled` without migrating would shadow the legacy js/css fields).
+  storageApi.get([host, enabledKey], (items) => {
     if (chrome.runtime.lastError) {
       cb(new Error(chrome.runtime.lastError.message));
       return;
     }
-    log('popup', `${host} ${newState ? 'enabled' : 'disabled'}`);
-    cb(null, newState);
+
+    if (!(enabledKey in items) && isLegacyRecord(items[host])) {
+      const legacy = items[host];
+      saveData(host, {
+        js: typeof legacy.js === 'string' ? legacy.js : '',
+        css: typeof legacy.css === 'string' ? legacy.css : '',
+        enabled: newState
+      }, (err) => {
+        if (err) {
+          cb(err);
+          return;
+        }
+        storageApi.remove(host, () => {
+          void chrome.runtime.lastError;
+          log('popup', `${host} migrated and ${newState ? 'enabled' : 'disabled'}`);
+          cb(null, newState);
+        });
+      }, { forceAll: true });
+      return;
+    }
+
+    storageApi.set({ [enabledKey]: newState }, () => {
+      if (chrome.runtime.lastError) {
+        cb(new Error(chrome.runtime.lastError.message));
+        return;
+      }
+      log('popup', `${host} ${newState ? 'enabled' : 'disabled'}`);
+      cb(null, newState);
+    });
   });
 }
 
@@ -1008,7 +1195,7 @@ function createScriptRow(host, enabled, modified, jsSize, cssSize) {
 
   row.innerHTML = `
     <div class="script-row-info">
-      <span class="script-row-domain">${host}</span>
+      <span class="script-row-domain"></span>
       <div class="script-row-meta">
         <span>${formatBytes(totalSize)}</span>
         <span>JS: ${formatBytes(jsSize)}</span>
@@ -1038,6 +1225,7 @@ function createScriptRow(host, enabled, modified, jsSize, cssSize) {
       </button>
     </div>
   `;
+  row.querySelector('.script-row-domain').textContent = host;
 
   // Edit handler
   row.querySelector('.edit-script').addEventListener('click', (e) => {
@@ -1055,6 +1243,7 @@ function createScriptRow(host, enabled, modified, jsSize, cssSize) {
     toggleScript(host, enabled, (err, newState) => {
       if (err) {
         log('popup', `Toggle failed for ${host}: ${err.message}`);
+        showBanner(formatStorageError('Toggle', err), 'error');
         return;
       }
       enabled = newState;
@@ -1091,14 +1280,17 @@ function loadAllScripts() {
   storageApi.get(null, (allItems) => {
     if (chrome.runtime.lastError) {
       console.error('Failed to scan storage:', chrome.runtime.lastError.message);
+      showBanner(formatStorageError('Load scripts list', chrome.runtime.lastError), 'error');
       return;
     }
 
     const domainSet = new Set();
-    for (const key of Object.keys(allItems)) {
+    for (const [key, val] of Object.entries(allItems)) {
       const match = key.match(/^(.+?)_(js|css)_chunks$/);
       if (match) {
         domainSet.add(match[1]);
+      } else if (key !== 'boost_logs' && key !== THEME_STORAGE_KEY && isLegacyRecord(val)) {
+        domainSet.add(key);
       }
     }
     const domains = Array.from(domainSet).sort();
@@ -1116,22 +1308,24 @@ function loadAllScripts() {
     const frag = document.createDocumentFragment();
 
     for (const host of domains) {
-      const enabled = allItems[`${host}_enabled`] === true;
-      const modified = allItems[`${host}_modified`] || null;
+      let enabled = false;
+      let modified = null;
+      let jsSize = 0;
+      let cssSize = 0;
 
-      const jsCount = allItems[`${host}_js_chunks`] || 0;
-      let jsEncoded = '';
-      for (let i = 0; i < jsCount; i++) {
-        if (allItems[`${host}_js_${i}`]) jsEncoded += allItems[`${host}_js_${i}`];
+      if (`${host}_enabled` in allItems || `${host}_js_chunks` in allItems || `${host}_css_chunks` in allItems) {
+        enabled = allItems[`${host}_enabled`] === true;
+        modified = allItems[`${host}_modified`] || null;
+        const jsRes = reconstructAndDecode(allItems, `${host}_js`, allItems[`${host}_js_chunks`] || 0);
+        const cssRes = reconstructAndDecode(allItems, `${host}_css`, allItems[`${host}_css_chunks`] || 0);
+        jsSize = jsRes.ok ? utf8ByteLength(jsRes.value) : 0;
+        cssSize = cssRes.ok ? utf8ByteLength(cssRes.value) : 0;
+      } else if (isLegacyRecord(allItems[host])) {
+        const legacy = allItems[host];
+        enabled = legacy.enabled === true;
+        jsSize = typeof legacy.js === 'string' ? utf8ByteLength(legacy.js) : 0;
+        cssSize = typeof legacy.css === 'string' ? utf8ByteLength(legacy.css) : 0;
       }
-      const jsSize = utf8ByteLength(decodeScript(jsEncoded));
-
-      const cssCount = allItems[`${host}_css_chunks`] || 0;
-      let cssEncoded = '';
-      for (let i = 0; i < cssCount; i++) {
-        if (allItems[`${host}_css_${i}`]) cssEncoded += allItems[`${host}_css_${i}`];
-      }
-      const cssSize = utf8ByteLength(decodeScript(cssEncoded));
 
       frag.appendChild(createScriptRow(host, enabled, modified, jsSize, cssSize));
     }
@@ -1143,7 +1337,11 @@ function loadAllScripts() {
 // Delete dialog
 function showDeleteDialog(host) {
   deleteTargetHost = host;
-  deleteDialogMessage.innerHTML = `Delete script for <strong>${host}</strong>?`;
+  deleteDialogMessage.textContent = '';
+  deleteDialogMessage.append('Delete script for ');
+  const strong = document.createElement('strong');
+  strong.textContent = host;
+  deleteDialogMessage.append(strong, '?');
   deleteDialog.style.display = 'flex';
 }
 
@@ -1163,10 +1361,11 @@ deleteConfirmBtn.addEventListener('click', () => {
   deleteScript(host, (err) => {
     if (err) {
       log('popup', `Delete failed for ${host}: ${err.message}`);
+      showBanner(formatStorageError('Delete', err), 'error');
       return;
     }
 
-    const row = scriptsList.querySelector(`.script-row[data-host="${host}"]`);
+    const row = scriptsList.querySelector(`.script-row[data-host="${CSS.escape(host)}"]`);
     if (row) {
       row.style.opacity = '0';
       row.style.transform = 'translateX(20px)';
@@ -1187,7 +1386,11 @@ deleteConfirmBtn.addEventListener('click', () => {
 // Load data for current domain
 function loadSiteData() {
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const tab = tabs[0];
+    if (chrome.runtime.lastError) {
+      log('popup', `Tab query error: ${chrome.runtime.lastError.message}`);
+      return;
+    }
+    const tab = tabs && tabs[0];
 
     if (!tab || !tab.url || tab.url.startsWith('chrome://') || tab.url.startsWith('chrome-extension://')) {
       domainText.textContent = 'N/A';
