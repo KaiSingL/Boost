@@ -63,6 +63,7 @@ const saveBtn = document.getElementById('save-btn');
 const reloadBtn = document.getElementById('reload-btn');
 const enableReloadBtn = document.getElementById('enable-reload-btn');
 const clearBtn = document.getElementById('clear-btn');
+const selectAllBtn = document.getElementById('select-all-btn');
 const logPre = document.getElementById('log-pre');
 const logBtn = document.getElementById('log-btn');
 const manageBtn = document.getElementById('manage-btn');
@@ -260,6 +261,45 @@ function waitForCodeMirror(callback, maxAttempts = 50) {
   check();
 }
 
+function createEditorOptions(mode, cmTheme) {
+  return {
+    mode,
+    theme: cmTheme,
+    lineNumbers: true,
+    lineWrapping: true,
+    tabSize: 2,
+    indentUnit: 2,
+    indentWithTabs: false,
+    smartIndent: true,
+    undoDepth: 200,
+    historyEventDelay: 400,
+    spellcheck: false,
+    autocorrect: false,
+    autocapitalize: false,
+    // Render the entire document into contenteditable on mobile (Orion iOS / WKWebView).
+    // With the default viewportMargin (10), CodeMirror virtualizes offscreen lines so
+    // native iOS Select All only sees visible lines AND ContentEditableInput.pollContent()
+    // rejects replacements spanning outside viewFrom..viewTo.
+    viewportMargin: window.isMobileDevice ? Infinity : 200,
+    inputStyle: 'contenteditable',
+    extraKeys: {
+      'Tab': function(cm) {
+        if (cm.somethingSelected()) {
+          const sel = cm.listSelections()[0];
+          if (sel && sel.anchor.line !== sel.head.line) {
+            cm.execCommand('indentMore');
+            return;
+          }
+        }
+        cm.replaceSelection('  ', 'end');
+      },
+      'Shift-Tab': function(cm) {
+        cm.execCommand('indentLess');
+      }
+    }
+  };
+}
+
 function initCodeMirror(theme) {
   if (editorsInitialized || typeof CodeMirror === 'undefined') return;
 
@@ -269,43 +309,62 @@ function initCodeMirror(theme) {
   // Initialize JS editor
   const jsContainer = document.getElementById('js-editor');
   if (jsContainer && !jsEditor) {
-    jsEditor = CodeMirror(jsContainer, {
-      mode: 'javascript',
-      theme: cmTheme,
-      lineNumbers: true,
-      lineWrapping: true,
-      tabSize: 2,
-      indentWithTabs: false,
-      inputStyle: 'contenteditable', // Better mobile support
-      extraKeys: {
-        'Tab': function(cm) {
-          cm.replaceSelection('  ', 'end');
-        }
-      }
-    });
+    jsEditor = CodeMirror(jsContainer, createEditorOptions('javascript', cmTheme));
   }
 
   // Initialize CSS editor
   const cssContainer = document.getElementById('css-editor');
   if (cssContainer && !cssEditor) {
-    cssEditor = CodeMirror(cssContainer, {
-      mode: 'css',
-      theme: cmTheme,
-      lineNumbers: true,
-      lineWrapping: true,
-      tabSize: 2,
-      indentWithTabs: false,
-      inputStyle: 'contenteditable', // Better mobile support
-      extraKeys: {
-        'Tab': function(cm) {
-          cm.replaceSelection('  ', 'end');
-        }
-      }
-    });
+    cssEditor = CodeMirror(cssContainer, createEditorOptions('css', cmTheme));
   }
 
   editorsInitialized = true;
   console.log('CodeMirror editors initialized with theme:', cmTheme);
+}
+
+function getActiveEditor() {
+  const activePane = document.querySelector('.code-editor.active');
+  if (activePane && activePane.id === 'css-editor') return cssEditor;
+  return jsEditor;
+}
+
+function selectAllInEditor(cm) {
+  if (!cm) return;
+
+  // Ensure every line is mounted in the contenteditable DOM so native WebKit
+  // copy/cut/replace and ContentEditableInput.pollContent() see the entire doc.
+  if (cm.getOption('viewportMargin') !== Infinity) {
+    cm.setOption('viewportMargin', Infinity);
+    cm.refresh();
+  }
+
+  cm.focus();
+  cm.execCommand('selectAll');
+
+  // Synchronize the native DOM Selection with CodeMirror's full-doc range so
+  // iOS WKWebView's Copy/Cut/Replace callout operates on the entire script.
+  const input = cm.display && cm.display.input;
+  if (input && typeof input.showPrimarySelection === 'function') {
+    input.showPrimarySelection();
+  }
+
+  if (cm.getValue().length > 0 && cm.display && cm.display.lineDiv) {
+    const sel = window.getSelection();
+    const div = cm.display.lineDiv;
+    if (sel && (!sel.rangeCount || sel.isCollapsed || !div.contains(sel.anchorNode))) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(div);
+        sel.removeAllRanges();
+        sel.addRange(range);
+        if (input && typeof input.rememberSelection === 'function') {
+          input.rememberSelection();
+        }
+      } catch (e) {
+        // CodeMirror logical selection is still active as fallback
+      }
+    }
+  }
 }
 
 // LED Status Updates
@@ -421,16 +480,27 @@ function showEditor() {
     enableReloadBtn.style.display = 'flex';
   }
 
+  const applyEditorValues = () => {
+    if (jsEditor) {
+      jsEditor.setValue(pendingJs);
+      jsEditor.clearHistory();
+      jsEditor.refresh();
+    }
+    if (cssEditor) {
+      cssEditor.setValue(pendingCss);
+      cssEditor.clearHistory();
+      cssEditor.refresh();
+    }
+  };
+
   // Initialize editors if not already done
   if (!editorsInitialized) {
     waitForCodeMirror(() => {
       initCodeMirror(currentTheme);
-      if (jsEditor) { jsEditor.setValue(pendingJs); jsEditor.refresh(); }
-      if (cssEditor) { cssEditor.setValue(pendingCss); cssEditor.refresh(); }
+      applyEditorValues();
     });
   } else {
-    if (jsEditor) { jsEditor.setValue(pendingJs); jsEditor.refresh(); }
-    if (cssEditor) { cssEditor.setValue(pendingCss); cssEditor.refresh(); }
+    applyEditorValues();
   }
 
   currentView = 'editor';
@@ -480,13 +550,24 @@ document.querySelectorAll('.tab').forEach(tab => {
     document.getElementById(tab.dataset.target).classList.add('active');
 
     if (editorsInitialized) {
-      setTimeout(() => {
-        if (jsEditor) jsEditor.refresh();
-        if (cssEditor) cssEditor.refresh();
-      }, 10);
+      const active = getActiveEditor();
+      if (active) {
+        active.refresh();
+        requestAnimationFrame(() => active.refresh());
+      }
     }
   });
 });
+
+if (selectAllBtn) {
+  // Prevent desktop mouse click from stealing focus away from CodeMirror before selectAll runs
+  selectAllBtn.addEventListener('mousedown', (e) => {
+    e.preventDefault();
+  });
+  selectAllBtn.addEventListener('click', () => {
+    selectAllInEditor(getActiveEditor());
+  });
+}
 
 backBtn.addEventListener('click', () => {
   if (currentView === 'editor') {
@@ -1145,21 +1226,19 @@ ensureStorageMigrated().then(() => {
   });
 });
 
-// Keyboard shortcuts
-if (!window.isMobileDevice) {
-  document.addEventListener('keydown', (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key === 's') {
-      e.preventDefault();
-      if (currentView === 'editor') {
-        saveBtn.click();
-      }
+// Keyboard shortcuts (works on desktop and iPad/mobile hardware keyboards)
+document.addEventListener('keydown', (e) => {
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+    e.preventDefault();
+    if (currentView === 'editor') {
+      saveBtn.click();
     }
+  }
 
-    if ((e.ctrlKey || e.metaKey) && e.key === 'r') {
-      e.preventDefault();
-      if (currentView === 'editor') {
-        reloadBtn.click();
-      }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'r') {
+    e.preventDefault();
+    if (currentView === 'editor') {
+      reloadBtn.click();
     }
-  });
-}
+  }
+});

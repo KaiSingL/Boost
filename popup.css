@@ -459,6 +459,7 @@ body.system-theme .version-footer .log-btn:hover {
 /* Tabs */
 .tabs {
   display: flex;
+  align-items: center;
   background: var(--bg-toolbar);
   border-bottom: 1px solid var(--border-default);
   flex-shrink: 0;
@@ -499,6 +500,59 @@ body.system-theme .version-footer .log-btn:hover {
   color: var(--accent-cyan-dark);
   border-bottom-color: var(--accent-cyan);
   background: var(--bg-panel);
+}
+
+.tab-action-btn {
+  margin-left: auto;
+  height: 24px;
+  padding: 0 8px;
+  background: transparent;
+  color: var(--text-secondary);
+  border: 1px solid var(--border-default);
+  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  cursor: pointer;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  flex-shrink: 0;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+  transition: all 0.15s ease;
+}
+
+.tab-action-btn:hover {
+  border-color: var(--border-focus);
+  color: var(--text-primary);
+  background: var(--bg-panel);
+}
+
+.tab-action-btn:active {
+  transform: translateY(1px);
+}
+
+.tab-action-btn svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+body.dark-theme .tab-action-btn:hover,
+body.system-theme .tab-action-btn:hover {
+  background: var(--bg-input);
+  border-color: var(--border-focus);
+}
+
+body.mobile .tab-action-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 11px;
 }
 
 /* Code editor wrapper */
@@ -642,30 +696,38 @@ body.mobile .storage-track {
   width: 100%;
 }
 
-/* Mobile CodeMirror improvements for better text selection */
+/* Mobile CodeMirror improvements for reliable WKWebView / Orion iOS selection */
 body.mobile .CodeMirror {
-  touch-action: pan-y;
-  -webkit-user-select: text;
-  user-select: text;
-  -webkit-touch-callout: default;
+  /* Do not restrict touch-action to pan-y: horizontal handle drags need free touch handling */
+  touch-action: auto;
+  /* Keep native iOS selection strictly inside .CodeMirror-code (contenteditable root)
+     so WebKit Select All cannot escape into gutters or measurement elements */
+  -webkit-user-select: none;
+  user-select: none;
   font-size: 16px; /* Prevent iOS auto-zoom on focus - contenteditable needs 16px minimum */
 }
 
-body.mobile .CodeMirror-lines {
-  -webkit-user-select: text;
-  user-select: text;
+body.mobile .CodeMirror-lines,
+body.mobile .CodeMirror-gutters,
+body.mobile .CodeMirror-measure,
+body.mobile .CodeMirror-cursors {
+  -webkit-user-select: none;
+  user-select: none;
 }
 
-body.mobile .CodeMirror-line {
+body.mobile .CodeMirror-code,
+body.mobile .CodeMirror-line,
+body.mobile .CodeMirror-line * {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
-  font-size: 16px;
 }
 
-body.mobile .CodeMirror-code {
-  -webkit-user-select: text;
-  user-select: text;
+body.mobile .CodeMirror-line,
+body.mobile .CodeMirror pre,
+body.mobile textarea,
+body.mobile input {
+  font-size: 16px;
 }
 
 /* Ensure cursor is visible on mobile */
