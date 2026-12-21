@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-// boostdev — dev loop for Boost user scripts.
+// boostdev — agent tool for Boost.
 //
-// Inspect the page you are scripting against, reach the Boost extension's
-// storage on that page (through its isolated content-script world), inject
-// script/CSS directly, or install them into Boost and reload.
+// Lets an agent observe a page and act through the Boost extension: inspect
+// the page, read/write Boost's storage on that page (through its isolated
+// content-script world), inject script/CSS, install script+style into Boost,
+// reload, and read logs.
 //
-// Drivers (pick the browser controller you already have):
+// Drivers (pick the browser controller the agent already has):
 //   ego   (default)  drives ego lite through `ego-browser nodejs`
 //   cdp   (--cdp)    attaches to any Chromium DevTools endpoint
 //                    (browser-use, Playwright, chrome --remote-debugging-port,
@@ -28,7 +29,7 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // ---------------------------------------------------------------------------
 
 function usage() {
-  console.log(`boostdev — inspect a page + run a Boost user-script loop
+  console.log(`boostdev — agent tool for Boost in your browser
 
 Usage:
   boostdev [--driver ego|cdp] [--cdp URL] [--target SUBSTR] <command> [args]

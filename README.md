@@ -299,6 +299,16 @@ log('source', 'message')
 // Navigate to log view in popup interface
 ```
 
+### Agent tooling
+
+`tools/boostdev/boostdev.mjs` is an agent tool: an AI agent uses it to observe
+a page and act through Boost in its browser (page inspection, Boost storage
+read/write, direct injection, install script+style into Boost, reload, logs).
+It drives whichever browser controller the agent already has (ego lite via
+`ego-browser nodejs`, or any Chromium CDP endpoint via `--cdp` /
+`BOOSTDEV_CDP`). See `tools/boostdev/README.md`. Not included in release zips
+(`zipper.zsh` / `zipper.ps1` exclude `tools/` and `docs/`).
+
 ## 🔒 Privacy & Security
 
 ### Data Collection

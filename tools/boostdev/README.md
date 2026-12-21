@@ -1,11 +1,13 @@
 # boostdev
 
-Dev loop CLI for Boost user scripts.
+Agent tool for Boost in your browser.
 
-It inspects the page you are scripting against, reaches the Boost extension's
-storage on that page through its isolated content-script world
-(`chrome.storage.local` / `chrome.runtime`), injects script/CSS directly, or
-installs them into Boost and reloads the tab. No popup clicking needed.
+This is an agent tool, not a developer-only helper: an AI agent uses it to
+observe a page and act through the Boost extension. It inspects the page,
+reaches Boost's storage on that page through the extension's isolated
+content-script world (`chrome.storage.local` / `chrome.runtime`), injects
+script/CSS directly, installs script+style into Boost, reloads the tab, and
+reads Boost logs. No popup clicking, no hand-written automation glue.
 
 ## Drivers
 
