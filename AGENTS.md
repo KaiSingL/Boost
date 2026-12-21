@@ -186,6 +186,7 @@ Log sources: `'popup'`, `'background'`, `'content'`
 ├── lib/codemirror/       # Code editor library
 ├── icons/                # Extension icons (16, 48, 128px)
 ├── examples/             # Example scripts (not in zip)
+├── skills/               # Agent skills (boost-script-dev: Boost script workflow; ships in release zips)
 ├── zipper.ps1            # Windows build script
 ├── zipper.zsh            # macOS/Linux build script
 ├── AGENTS.md             # Agent guidelines

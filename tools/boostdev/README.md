@@ -3,7 +3,8 @@
 Agent tool for Boost in your browser.
 
 This is an agent tool, not a developer-only helper: an AI agent uses it to
-observe a page and act through the Boost extension. It inspects the page,
+observe a page and act through the Boost extension. Step-by-step workflow for
+agents building Boost scripts: `skills/boost-script-dev/SKILL.md`. It inspects the page,
 reaches Boost's storage, injects script/CSS directly, installs script+style
 into Boost, reloads the tab, and reads Boost logs. No popup clicking, no
 hand-written automation glue.
