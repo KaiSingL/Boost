@@ -141,14 +141,17 @@ function decodeScript(encoded) {
 // CSS injection
 chrome.scripting.insertCSS({ target, css: cssCode })
 
-// JS injection in MAIN world (CSP bypass)
-chrome.scripting.executeScript({
-  target: { tabId, frameIds: [frameId] },
-  world: "MAIN",
-  func: function(code, host) { /* ... */ },
-  args: [jsCode, hostname]
-})
+// JS injection ladder (background.js injectBoost):
+//   1. chrome.userScripts.execute({ target, world: "MAIN", js: [{ code }] })
+//      -> CSP-exempt, needs the Allow User Scripts toggle; skipped if unavailable
+//   2. blob: URL <script> via chrome.scripting.executeScript (world MAIN)
+//      -> works when the page CSP allows blob:; onerror falls through
+//   3. inline <script> tag (legacy) -> only when the page CSP allows 'unsafe-inline'
+// NEVER rely on an inline <script> first: strict CSP refuses it with no error,
+// so the old code logged "JS injected" while nothing ran (threads.com).
 ```
+
+The content script (mobile path, content.js) uses blob first, inline fallback.
 
 **Message Passing:**
 ```javascript

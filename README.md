@@ -106,20 +106,25 @@ Common use cases users might implement:
 ## 🔧 Advanced Features
 
 ### CSP Bypass Technology
-Boost uses Chrome's `chrome.scripting` API to inject scripts even on sites with strict Content Security Policies:
+Boost injects user JavaScript in the page's MAIN world and tries three strategies in order, because page CSP applies to `<script>` elements the page creates (an inline tag is refused silently on sites whose `script-src` has a nonce and no `'unsafe-inline'`, e.g. threads.com):
+
+1. **`chrome.userScripts.execute()`** (world `MAIN`) when the `userScripts` API is available. User script code is compiled by Chrome, so the page CSP does not apply. Requires the "Allow User Scripts" toggle on the extension's details page (Chrome 138+) or Developer mode (older Chrome). Checked at runtime; skipped when unavailable.
+2. **`blob:` URL script** created from `chrome.scripting.executeScript()` in world `MAIN`. Works on CSPs that allow `blob:` in `script-src` (threads.com, many news sites). `onerror` reports a CSP block so the next strategy can run.
+3. **Inline `<script>` tag** as the last resort, for pages whose CSP allows `'unsafe-inline'` but blocks `blob:`. This one has no failure signal, so it is only tried after the others fail.
 
 ```javascript
-// JavaScript injection with MAIN world access
 chrome.scripting.executeScript({
   target: { tabId, frameIds: [frameId] },
   world: "MAIN",
-  func: function(code, host) {
-    // Script execution in page context
+  func: function(code) {
+    const script = document.createElement("script");
+    script.src = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+    (document.head || document.documentElement).appendChild(script);
   },
-  args: [jsCode, hostname]
+  args: [jsCode]
 });
 
-// CSS injection with full CSP bypass
+// CSS injection needs no strategy: insertCSS is exempt from page CSP
 chrome.scripting.insertCSS({
   target: { tabId, frameIds: [frameId] },
   css: cssCode
@@ -318,6 +323,7 @@ log('source', 'message')
 - `storage`: Save user scripts and settings
 - `tabs`: Access current tab URL and reload pages
 - `scripting`: Inject scripts and CSS into pages
+- `userScripts`: Let Chrome compile user scripts so page CSP cannot block them (optional at runtime; the extension falls back to blob/inline injection when the toggle is off)
 - `webNavigation`: Handle page navigation events
 - `<all_urls>`: Apply scripts to any website
 

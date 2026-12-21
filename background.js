@@ -56,11 +56,110 @@ function decodeScript(encoded) {
   }
 }
 
+// --- JS injection strategies -------------------------------------------------
+// Page CSP does not apply to code Chrome compiles for us (content scripts,
+// chrome.scripting, userScripts). It DOES apply to <script> elements we create
+// in the page, so an inline script tag is refused silently on strict-CSP sites
+// (e.g. threads.com: script-src has a nonce, no 'unsafe-inline'). We therefore
+// try, in order: userScripts API (CSP-exempt), blob: URL script (allowed by many
+// strict CSPs, including threads.com), then the legacy inline <script> tag.
+
+async function userScriptsReady() {
+  if (!chrome.userScripts) return false;
+  try {
+    // Throws when the "userScripts" permission or the Allow User Scripts toggle is missing.
+    await chrome.userScripts.getScripts();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+async function tryUserScriptsInject(target, jsCode, hostname) {
+  if (typeof chrome.userScripts?.execute !== 'function') return false;
+  if (!(await userScriptsReady())) return false;
+  try {
+    const results = await chrome.userScripts.execute({
+      target,
+      world: "MAIN",
+      injectImmediately: true,
+      js: [{ code: jsCode }]
+    });
+    const failure = (results || []).find(r => r && r.error);
+    if (failure) throw new Error(failure.error);
+    styledLog(`%cBoost ✅ JS injected via userScripts on ${hostname}`, 'color: #0d6efd; font-weight: bold;');
+    return true;
+  } catch (e) {
+    log('background', `userScripts injection failed on ${hostname}: ${e?.message || e}`);
+    return false;
+  }
+}
+
+async function tryBlobInject(target, jsCode, hostname) {
+  try {
+    const [res] = await chrome.scripting.executeScript({
+      target,
+      world: "MAIN",
+      func: function(code, host) {
+        return new Promise((resolve) => {
+          const script = document.createElement("script");
+          const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+          let settled = false;
+          const finish = (ok) => {
+            if (settled) return;
+            settled = true;
+            try { URL.revokeObjectURL(url); } catch (e) {}
+            resolve(ok);
+          };
+          script.dataset.boost = "js";
+          script.onload = () => finish(true);
+          script.onerror = () => finish(false);
+          script.src = url;
+          (document.head || document.documentElement).appendChild(script);
+          setTimeout(() => finish(false), 5000);
+        });
+      },
+      args: [jsCode, hostname]
+    });
+    if (res?.result === true) {
+      styledLog(`%cBoost ✅ JS injected via blob URL on ${hostname}`, 'color: #0d6efd; font-weight: bold;');
+      return true;
+    }
+    log('background', `Blob URL injection blocked by CSP on ${hostname}, trying inline fallback`);
+    return false;
+  } catch (e) {
+    log('background', `Blob injection error on ${hostname}: ${e?.message || e}`);
+    return false;
+  }
+}
+
+async function tryInlineInject(target, jsCode, hostname) {
+  try {
+    await chrome.scripting.executeScript({
+      target,
+      world: "MAIN",
+      func: function(code, host) {
+        const script = document.createElement("script");
+        script.textContent = code;
+        script.dataset.boost = "js";
+        (document.head || document.documentElement).appendChild(script);
+        console.log(`%cBoost ⚠️ JS injected via inline <script> on ${host} (blocked silently if the page CSP forbids 'unsafe-inline')`, 'color: #b58900; font-weight: bold;');
+      },
+      args: [jsCode, hostname]
+    });
+    return true;
+  } catch (e) {
+    log('background', `Inline injection error on ${hostname}: ${e?.message || e}`);
+    return false;
+  }
+}
+
 async function injectBoost(tabId, frameId, jsCode = '', cssCode = '', hostname = 'unknown') {
   const target = { tabId, frameIds: [frameId] };
   const tasks = [];
 
   if (cssCode.trim()) {
+    // chrome.scripting.insertCSS is CSP-exempt.
     tasks.push(
       chrome.scripting.insertCSS({ target, css: cssCode })
         .then(() => styledLog(`%cBoost ✅ CSS injected (full CSP bypass) on ${hostname}`, 'color: #0d6efd; font-weight: bold;'))
@@ -69,24 +168,12 @@ async function injectBoost(tabId, frameId, jsCode = '', cssCode = '', hostname =
   }
 
   if (jsCode.trim()) {
-    tasks.push(
-      chrome.scripting.executeScript({
-        target,
-        world: "MAIN",
-        func: function(code, host) {
-          try {
-            const script = document.createElement("script");
-            script.textContent = code;
-            script.dataset.boost = "js";
-            (document.head || document.documentElement).appendChild(script);
-            console.log(`%cBoost ✅ JS injected (main world) on ${host}`, 'color: #0d6efd; font-weight: bold;');
-          } catch (e) {
-            console.error("%cBoost ❌ JS injection failed on", 'color: red;', host, e);
-          }
-        },
-        args: [jsCode, hostname]
-      })
-    );
+    tasks.push((async () => {
+      if (await tryUserScriptsInject(target, jsCode, hostname)) return;
+      if (await tryBlobInject(target, jsCode, hostname)) return;
+      if (await tryInlineInject(target, jsCode, hostname)) return;
+      styledLog(`%cBoost ❌ JS injection failed on ${hostname}`, 'color: red; font-weight: bold;');
+    })());
   }
 
   await Promise.all(tasks);

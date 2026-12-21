@@ -15,6 +15,7 @@
     "storage",
     "tabs",
     "scripting",
+    "userScripts",
     "webNavigation"
   ],
   "host_permissions": [

@@ -205,11 +205,26 @@
       }
 
       if (jsCode.trim()) {
+        // Inline <script> is blocked by strict page CSP (nonce, no 'unsafe-inline').
+        // Try a blob: URL first (allowed by many strict CSPs), fall back to inline.
         const script = document.createElement('script');
+        const url = URL.createObjectURL(new Blob([jsCode], { type: 'text/javascript' }));
         script.dataset.boost = 'js';
-        script.textContent = jsCode;
+        script.src = url;
+        script.onload = () => {
+          try { URL.revokeObjectURL(url); } catch (e) {}
+          sendLog('content', `JS injected via blob URL on ${hostname}`);
+        };
+        script.onerror = () => {
+          try { URL.revokeObjectURL(url); } catch (e) {}
+          script.remove();
+          const inline = document.createElement('script');
+          inline.dataset.boost = 'js';
+          inline.textContent = jsCode;
+          head.appendChild(inline);
+          sendLog('content', `Blob JS blocked by CSP, fell back to inline on ${hostname}`);
+        };
         head.appendChild(script);
-        sendLog('content', `JS injected on ${hostname}`);
         injected = true;
       }
 
