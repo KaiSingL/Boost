@@ -17,6 +17,8 @@ if (Test-Path $zipFile) {
 $exclusions = @(
     ".gitignore",
     "examples", 
+    "docs",
+    "tools",
     "README.md",
     "AGENTS.md", 
     "zipper.zsh", 
