@@ -26,7 +26,8 @@ $exclusions = @(
     ".git",
     ".github",
     ".gitattributes",
-    "UI_STYLE_GUIDE.md"
+    "UI_STYLE_GUIDE.md",
+    "bridge-config.json"
 )
 
 Write-Host "DEBUG: Exclusions: $($exclusions -join ', ')" -ForegroundColor Green

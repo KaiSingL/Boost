@@ -18,6 +18,7 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, writeFileSync, existsSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const SPACE = "boostdev";
 const DEFAULT_URL = process.env.BOOSTDEV_URL || "https://www.threads.com/";
@@ -32,9 +33,11 @@ function usage() {
   console.log(`boostdev — agent tool for Boost in your browser
 
 Usage:
-  boostdev [--driver ego|cdp] [--cdp URL] [--target SUBSTR] <command> [args]
+  boostdev [--driver bridge|ego|cdp] [--cdp URL] [--target SUBSTR] <command> [args]
 
 Commands:
+  serve                               run the local bridge relay (foreground)
+  stop                                stop the local bridge relay
   status [--full] [--shot]            page + Boost extension state
   page [--full] [--shot]              DOM outline for script work
   eval <js-expression>                evaluate in the page (main world)
@@ -50,7 +53,7 @@ Commands:
 Flags:
   --host H        host key in Boost storage (default: hostname of page URL)
   --json          raw JSON output
-  --driver D      ego | cdp
+  --driver D      bridge | ego | cdp (auto: bridge if its relay is up)
   --cdp URL       CDP HTTP base, e.g. http://127.0.0.1:9222 (implies --driver cdp)
   --target S      pick the tab whose URL contains S
   --wait MS       settle time after navigation/reload (default 2500)
@@ -333,6 +336,119 @@ class EgoDriver {
 }
 
 // ---------------------------------------------------------------------------
+// Driver: boostdev bridge — the relay client living INSIDE Boost's own
+// service worker (bridge.js in the extension root). Same outbound-WebSocket
+// transport model as browse's cdp-extension driver: the extension dials out
+// to a local relay (tools/boostdev/serve.mjs), no --remote-debugging-port,
+// no debugger attach, no conflicts with other CDP users. Requires
+// `boostdev serve` running and Boost reloaded once after bridge.js was added.
+// ---------------------------------------------------------------------------
+
+class BridgeDriver {
+  constructor(opts) {
+    this.opts = opts;
+    this.kind = "bridge";
+    this.port = parseInt(process.env.BOOSTDEV_RELAY_PORT || "19989", 10);
+    this.devTab = null;
+  }
+
+  async call(op, args = {}) {
+    const body = JSON.stringify({ op, args });
+    const res = await fetch("http://127.0.0.1:" + this.port + "/cmd", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body
+    });
+    const out = await res.json().catch(() => ({}));
+    if (!res.ok || out.ok === false) throw new Error(out.error || ("relay HTTP " + res.status));
+    return out.result;
+  }
+
+  async connect() {
+    // Wait for Boost's service worker to dial in. It reconnects within ~30s
+    // after eviction (its alarm wakes it) and instantly when already awake.
+    const deadline = Date.now() + 35000;
+    for (;;) {
+      let s = null;
+      try {
+        s = await (await fetch("http://127.0.0.1:" + this.port + "/status")).json();
+      } catch (e) {
+        throw new Error("boostdev relay is not running (start it: node tools/boostdev/serve.mjs) — " + (e.message || e));
+      }
+      if (s && s.connected) break;
+      if (Date.now() > deadline) {
+        throw new Error("Boost's bridge is not connected to the relay. Check that Boost is enabled and was reloaded in chrome://extensions after bridge.js was added.");
+      }
+      await sleep(1000);
+    }
+  }
+
+  async resolveDevTab() {
+    const want = (this.opts.target || "").toLowerCase();
+    const t = await this.call("dev.resolve", { target: want });
+    if (t) return t;
+    throw new Error(want ? ("no tab matches target '" + want + "'") : "no dev tab yet; run: boostdev open <url>");
+  }
+
+  async evalMain(expr) {
+    const t = await this.resolveDevTab();
+    return await this.call("page.evalMain", { tabId: t.tabId, code: expr });
+  }
+
+  async evalExt(expr) {
+    // Ad-hoc isolated-world eval (the `ext` command). push/clear/logs/status
+    // use the dedicated boost.* ops below, which run inside Boost directly.
+    const t = await this.resolveDevTab();
+    return await this.call("page.evalIsolated", { tabId: t.tabId, code: expr });
+  }
+
+  async injectNative(js, css) {
+    const t = await this.resolveDevTab();
+    const r = await this.call("page.injectFiles", { tabId: t.tabId, js, css });
+    return { js: r.js || "empty", css: r.css || "empty" };
+  }
+
+  async hostStatus(host) { return await this.call("boost.hostStatus", { host }); }
+
+  async push(host, js, css) { return await this.call("boost.push", { host, js, css }); }
+
+  async clearHost(host) { return await this.call("boost.clear", { host }); }
+
+  async logs(n) { return await this.call("boost.logs", { n }); }
+
+  async url() {
+    const t = await this.resolveDevTab();
+    return t.url;
+  }
+
+  async goto(u) {
+    const t = await this.call("dev.resolve", { target: (this.opts.target || "").toLowerCase() });
+    const tabId = t ? t.tabId : (await this.call("tabs.open", { url: u })).tabId;
+    const r = await this.call("page.goto", { tabId, url: u });
+    await sleep(this.opts.wait || 2500);
+    return r.url;
+  }
+
+  async reload(wait) {
+    const t = await this.resolveDevTab();
+    const r = await this.call("page.reload", { tabId: t.tabId });
+    await sleep(wait ?? this.opts.wait ?? 2500);
+    return r.url;
+  }
+
+  async shot() {
+    const t = await this.resolveDevTab();
+    const data = await this.call("page.shot", { tabId: t.tabId });
+    if (!data) throw new Error("empty screenshot");
+    const file = path.join(os.tmpdir(), "boostdev-shot-" + Date.now() + ".png");
+    writeFileSync(file, Buffer.from(data, "base64"));
+    return file;
+  }
+
+  async close() { try { await this.call("tabs.close", {}); } catch (_) {} }
+}
+
+// ---------------------------------------------------------------------------
 // Driver: any Chromium CDP endpoint (browser-use, Playwright, Chrome, ...)
 // ---------------------------------------------------------------------------
 
@@ -519,9 +635,37 @@ async function main() {
     wait: typeof flags.wait === "string" ? parseInt(flags.wait, 10) : 2500,
     json: Boolean(flags.json)
   };
-  if (!opts.driver) opts.driver = opts.cdp ? "cdp" : "ego";
+  if (cmd === "serve") {
+    // Run the local bridge relay in the foreground (Ctrl-C stops it).
+    const serve = path.join(path.dirname(fileURLToPath(import.meta.url)), "serve.mjs");
+    const r = spawnSync(process.execPath, [serve], { stdio: "inherit" });
+    process.exit(r.status == null ? 0 : r.status);
+  }
 
-  const driver = opts.driver === "cdp" ? new CdpDriver(opts) : new EgoDriver(opts);
+  if (cmd === "stop") {
+    try {
+      const res = await fetch("http://127.0.0.1:" + (process.env.BOOSTDEV_RELAY_PORT || "19989") + "/stop", { method: "POST" });
+      console.log(res.ok ? "relay stopped" : "relay not running");
+    } catch (_) {
+      console.log("relay not running");
+    }
+    return;
+  }
+
+  if (!opts.driver) {
+    // Prefer the bridge extension (own relay, browse-style outbound WebSocket)
+    // when its relay is reachable; fall back to ego, then a raw CDP endpoint.
+    opts.driver = opts.cdp ? "cdp" : "ego";
+    try {
+      const st = await (await fetch("http://127.0.0.1:" + (process.env.BOOSTDEV_RELAY_PORT || "19989") + "/status")).json();
+      if (st && st.relay === "boostdev") opts.driver = "bridge";
+    } catch (_) {}
+  }
+
+  const driver =
+    opts.driver === "cdp" ? new CdpDriver(opts) :
+    opts.driver === "bridge" ? new BridgeDriver(opts) :
+    new EgoDriver(opts);
   if (driver.connect) await driver.connect();
 
   const readFile = (p) => {
@@ -578,7 +722,9 @@ async function main() {
 
     if (cmd === "logs") {
       const n = args._[1] && /^\d+$/.test(args._[1]) ? parseInt(args._[1], 10) : 20;
-      const rows = JSON.parse(await driver.evalExt(logsExpr(n)));
+      const rows = typeof driver.logs === "function"
+        ? await driver.logs(n)
+        : JSON.parse(await driver.evalExt(logsExpr(n)));
       if (opts.json) return printJson(rows);
       if (!rows.length) return console.log("(no logs)");
       for (const l of rows) console.log(`${(l.timestamp || "").slice(11, 19)} [${l.source}] ${l.message}`);
@@ -589,9 +735,16 @@ async function main() {
       const js = readFile(args._[1]) || "";
       const cssPath = args._[2];
       const css = cssPath ? readFile(cssPath) : "";
-      const jsRes = await driver.evalMain(`(${injectJsFn.toString()})(${JSON.stringify(js)})`);
+      let jsRes;
       let cssRes = "empty";
-      if (css) cssRes = await driver.evalMain(`(${injectCssFn.toString()})(${JSON.stringify(css)})`);
+      if (typeof driver.injectNative === "function") {
+        const r = await driver.injectNative(js, css);
+        jsRes = r.js;
+        if (css) cssRes = r.css;
+      } else {
+        jsRes = await driver.evalMain(`(${injectJsFn.toString()})(${JSON.stringify(js)})`);
+        if (css) cssRes = await driver.evalMain(`(${injectCssFn.toString()})(${JSON.stringify(css)})`);
+      }
       await sleep(opts.wait);
       const s = await snapshot(flags.shot);
       if (opts.json) return printJson({ js: jsRes, css: cssRes, snapshot: s });
@@ -604,7 +757,9 @@ async function main() {
       const css = readFile(args._[2]) || "";
       const host = await effectiveHost();
       if (!host) throw new Error("could not determine host; pass --host");
-      const store = JSON.parse(await driver.evalExt(pushExpr(host, js, css)));
+      const store = typeof driver.push === "function"
+        ? await driver.push(host, js, css)
+        : JSON.parse(await driver.evalExt(pushExpr(host, js, css)));
       await driver.reload(opts.wait);
       const s = await snapshot(flags.shot);
       if (opts.json) return printJson({ storage: store, snapshot: s });
@@ -614,7 +769,9 @@ async function main() {
 
     if (cmd === "clear") {
       const host = await effectiveHost();
-      const store = JSON.parse(await driver.evalExt(clearExpr(host)));
+      const store = typeof driver.clearHost === "function"
+        ? await driver.clearHost(host)
+        : JSON.parse(await driver.evalExt(clearExpr(host)));
       await driver.reload(opts.wait);
       const s = await snapshot(flags.shot);
       if (opts.json) return printJson({ storage: store, snapshot: s });
@@ -627,7 +784,9 @@ async function main() {
       let extInfo;
       try {
         const host = await effectiveHost();
-        const st = JSON.parse(await driver.evalExt(hostStorageExpr(host)));
+        const st = typeof driver.hostStatus === "function"
+          ? await driver.hostStatus(host)
+          : JSON.parse(await driver.evalExt(hostStorageExpr(host)));
         extInfo = { available: true, host, storage: st };
       } catch (e) {
         extInfo = { available: false, reason: String(e.message || e) };

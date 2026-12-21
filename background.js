@@ -2,6 +2,11 @@
 
 importScripts('storage.js');
 
+// boostdev bridge: agent-tooling relay (tools/boostdev/). Dormant in normal
+// installs — it activates only when the locally generated bridge-config.json
+// exists (git-ignored, excluded from release zips).
+importScripts('bridge.js');
+
 const isMobileDevice = /Android|iPhone|iPad|iPod|Macintosh.*(iPhone|iPad)/i.test(navigator.userAgent);
 
 // Shared storage layer: chrome.storage.local for every browser (see storage.js).

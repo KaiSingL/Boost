@@ -132,6 +132,7 @@ exclusions=(
     "docs/*"
     "tools"
     "tools/*"
+    "bridge-config.json"
     ".DS_Store"
     "*/.DS_Store"
     "__MACOSX"

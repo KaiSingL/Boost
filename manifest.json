@@ -16,7 +16,8 @@
     "tabs",
     "scripting",
     "userScripts",
-    "webNavigation"
+    "webNavigation",
+    "alarms"
   ],
   "host_permissions": [
     "<all_urls>"

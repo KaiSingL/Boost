@@ -178,6 +178,7 @@ Log sources: `'popup'`, `'background'`, `'content'`
 ├── manifest.json          # Extension manifest (v3)
 ├── storage.js             # Shared storage layer + legacy sync migration
 ├── background.js          # Service worker - desktop injection
+├── bridge.js               # boostdev bridge (dormant agent-tooling relay; see tools/boostdev/)
 ├── content.js            # Content script - mobile injection
 ├── popup.html            # Popup UI
 ├── popup.css             # Popup styles

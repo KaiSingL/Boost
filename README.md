@@ -304,10 +304,12 @@ log('source', 'message')
 `tools/boostdev/boostdev.mjs` is an agent tool: an AI agent uses it to observe
 a page and act through Boost in its browser (page inspection, Boost storage
 read/write, direct injection, install script+style into Boost, reload, logs).
-It drives whichever browser controller the agent already has (ego lite via
-`ego-browser nodejs`, or any Chromium CDP endpoint via `--cdp` /
-`BOOSTDEV_CDP`). See `tools/boostdev/README.md`. Not included in release zips
-(`zipper.zsh` / `zipper.ps1` exclude `tools/` and `docs/`).
+It drives the browser through a bridge that lives inside Boost itself
+(`bridge.js`, dormant unless a locally generated `bridge-config.json` is
+present), or through ego lite (`--driver ego`) or any Chromium CDP endpoint
+(`--cdp` / `BOOSTDEV_CDP`). See `tools/boostdev/README.md`. The boostdev
+sources live in `tools/`, and the generated `bridge-config.json` is excluded
+from release zips together with `tools/` and `docs/`.
 
 ## 🔒 Privacy & Security
 
