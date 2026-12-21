@@ -133,10 +133,10 @@ chrome.scripting.insertCSS({
 
 ### Chunked Storage System
 Large scripts are automatically split into 7000-character chunks:
-- Base64 encoding for Unicode support
-- Automatic migration from the old single-key format
-- Local storage quota (10MB in Chrome 114+) with a pre-flight check for oversized saves
-- Write-before-cleanup saves, so a failed write never deletes existing scripts
+- UTF-8 Base64 encoding with strict chunk and Base64 integrity verification (missing or corrupt chunks are surfaced in the UI and never injected as truncated code)
+- Crash-safe, idempotent migration from the legacy single-key format
+- Local storage quota (10MB in Chrome 114+) with a pre-flight check for oversized saves and clear inline error banners so unsaved edits are never lost silently
+- Batched storage reads (1–2 calls per navigation, single read for All Scripts), incremental saves that skip unchanged JS/CSS chunks, and write-before-cleanup safety so a failed write never deletes existing scripts
 
 ### Storage Model (local-only)
 All extension data (scripts, enabled flags, theme) lives in `chrome.storage.local` via the shared `storage.js` layer:
@@ -146,10 +146,10 @@ All extension data (scripts, enabled flags, theme) lives in `chrome.storage.loca
 - **Orion-safe**: Orion on iOS has a bug where `storage.sync` and `storage.local` share one space; using local only avoids it entirely
 
 ### Mobile Optimization
-- Dual detection system for comprehensive mobile device identification
-- Touch-friendly interface with larger controls
-- Responsive layout with safe area padding
-- Optimized injection pipeline for mobile browsers
+- Dual detection system for comprehensive mobile device identification, with ownership guards to prevent double-injection on iPadOS
+- Reliable full-document Select All on Orion iOS / WKWebView via a dedicated `SELECT ALL` action in the editor tab bar, full-document DOM mounting (`viewportMargin: Infinity`), and scoped touch selection CSS
+- 16px mobile editor typography to avoid iOS auto-zoom on focus, plus clean undo history and `Tab` / `Shift-Tab` indentation
+- Batched storage lookups and coalesced log writes for fast popup open and minimal navigation overhead
 
 ## 📖 Usage Guide
 

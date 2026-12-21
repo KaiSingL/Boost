@@ -71,23 +71,9 @@ function loadField(baseKey, cb) {
 ```
 
 **Error Handling:**
-- Use try/catch for decoding operations
-- Provide fallback behavior
-- Log errors with context
-
-```javascript
-try {
-  return decodeURIComponent(escape(atob(encoded)));
-} catch (e) {
-  console.warn('Decode failed, using raw:', e);
-  try {
-    return atob(encoded);
-  } catch (e2) {
-    console.error('Raw decode failed:', e2);
-    return encoded;
-  }
-}
-```
+- Check `chrome.runtime.lastError` on every Chrome callback API and wrap `await chrome.*` Promise calls in `try/catch`.
+- Surface storage errors (local quota exhaustion, pre-flight quota checks, write/load errors) to the user via the inline status banner in `popup.js` rather than failing silently.
+- Validate chunk completeness and Base64 decoding strictly (`reconstructAndDecode` / `decodeScriptStrict`) so missing chunks or corrupt encodings never silently truncate or execute raw Base64.
 
 ### Storage & Data Handling
 
@@ -99,7 +85,13 @@ const CHUNK_SIZE = 7000;
 // Keys: `${host}_js_chunks`, `${host}_js_0`, `${host}_js_1`, etc.
 // CSS: `${host}_css_chunks`, `${host}_css_0`, etc.
 // Enabled: `${host}_enabled`
+// Modified: `${host}_modified`
 ```
+- Reads are batched: 1 `storage.get` for unconfigured/disabled/legacy hosts and 2 total for enabled chunked hosts (`background.js` `loadHostForInjection`, `content.js` `loadData`, `popup.js` `loadData`); `All Scripts` uses a single `storage.get(null)`.
+- Writes skip unchanged JS/CSS chunks using `lastSavedSnapshot`, write new chunks before removing only stale trailing chunks, and keep legacy-to-chunked migration idempotent against mid-migration closes.
+
+**Base64 Encoding:**
+All scripts are UTF-8 Base64 encoded via `TextEncoder` + `btoa` and strictly decoded via `atob` + `TextDecoder('utf-8', { fatal: true })` (with Latin-1 fallback for older `btoa`-encoded scripts). Invalid Base64 or missing chunks return `{ ok: false, error }` so corrupt data is surfaced in the popup and skipped during injection.
 
 **Storage Strategy — `chrome.storage.local` only:**
 All script data, enabled flags and the theme live in `chrome.storage.local` (10MB in Chrome 114+). `storage.js` is the single shared storage layer, loaded by `popup.html`, `background.js` (`importScripts`) and the content script (`content_scripts.js`):
@@ -114,25 +106,10 @@ Never call `chrome.storage.sync` directly for script data. Desktop builds used t
 
 **Quota-aware saves:** `saveData()` removes only the stale chunk keys that actually exist for the host, writes the new data first, then deletes leftovers, and checks `getBytesInUse()` + `chrome.storage.local.QUOTA_BYTES` before writing so a failed save never deletes existing data.
 
-**Base64 Encoding:**
-All scripts are base64-encoded with Unicode support:
-```javascript
-function encodeScript(script) {
-  try {
-    return btoa(unescape(encodeURIComponent(script)));
-  } catch (e) {
-    return btoa(script);
-  }
-}
-
-function decodeScript(encoded) {
-  try {
-    return decodeURIComponent(escape(atob(encoded)));
-  } catch (e) {
-    return atob(encoded);
-  }
-}
-```
+**Orion iOS / WKWebView Editor Selection:**
+- CodeMirror 5 uses `inputStyle: 'contenteditable'` with `viewportMargin: Infinity` on mobile (`10` on desktop) so offscreen lines are never virtualized out of the DOM during native iOS Select All or `ContentEditableInput.pollContent()` full-document replacements.
+- Mobile CSS scopes `-webkit-user-select: text` strictly to `.CodeMirror-code` / `.CodeMirror-line` (never gutters/wrappers) and keeps `font-size: 16px` to prevent iOS focus zoom.
+- A `SELECT ALL` control in the editor tabs bar focuses the active editor, forces `viewportMargin: Infinity`, runs `selectAll`, and syncs the native DOM `Selection` for copy/cut/replace.
 
 ### Chrome Extension APIs
 
@@ -151,7 +128,7 @@ chrome.scripting.insertCSS({ target, css: cssCode })
 // so the old code logged "JS injected" while nothing ran (threads.com).
 ```
 
-The content script (mobile path, content.js) uses blob first, inline fallback.
+The content script (mobile path, content.js) uses blob first, inline fallback. Both paths revoke blob URLs on load/error/timeout/pagehide, clear fallback timers, and coordinate via `document.documentElement.dataset` ownership/injected flags plus `documentId` tracking in `background.js` to prevent double-injection (including iPadOS desktop-mode UA).
 
 **Message Passing:**
 ```javascript
@@ -170,15 +147,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 
 ### Logging
 
-Use the centralized log function for consistency:
-```javascript
-async function log(source, message) {
-  const { boost_logs: logs = [] } = await chrome.storage.local.get('boost_logs');
-  logs.push({ timestamp: new Date().toISOString(), source, message });
-  if (logs.length > MAX_LOGS) logs.shift();
-  await chrome.storage.local.set({ boost_logs: logs });
-}
-```
+Logs are buffered in memory and flushed in serialized batches (`flushLogs` in `background.js`, `flushPopupLogs` in `popup.js` with `pagehide` flush) to avoid per-call `storage.local` read-modify-write amplification and lost-update races.
 
 Log sources: `'popup'`, `'background'`, `'content'`
 
