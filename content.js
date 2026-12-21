@@ -23,10 +23,20 @@
 
   sendLog('content', `Proceeding with injection for ${hostname} (using ${STORAGE_TYPE} storage${isOrionBrowser ? ', Orion detected' : ''})`);
 
+  const utf8Encoder = new TextEncoder();
+  const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
   // Helpers for base64 encoding/decoding to avoid escaping issues
   function encodeScript(script) {
+    if (!script) return '';
     try {
-      return btoa(unescape(encodeURIComponent(script))); // Handle UTF-8 properly
+      const bytes = utf8Encoder.encode(script);
+      let bin = '';
+      const STEP = 0x8000;
+      for (let i = 0; i < bytes.length; i += STEP) {
+        bin += String.fromCharCode.apply(null, bytes.subarray(i, i + STEP));
+      }
+      return btoa(bin);
     } catch (e) {
       console.error('Encode failed:', e);
       return btoa(script); // Fallback
@@ -34,115 +44,113 @@
   }
 
   function decodeScript(encoded) {
+    if (!encoded) return '';
     try {
-      return decodeURIComponent(escape(atob(encoded)));
+      const bin = atob(encoded);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      try {
+        return utf8Decoder.decode(bytes);
+      } catch (e) {
+        return bin; // Legacy Latin-1 fallback
+      }
     } catch (e) {
       console.warn('Decode failed, using raw (possible corruption):', e);
-      try {
-        return atob(encoded);
-      } catch (e2) {
-        console.error('Raw decode failed:', e2);
-        return encoded; // Ultimate fallback
-      }
+      return encoded;
     }
   }
 
-  // Callback-based loadField for chunks (raw encoded string)
-  function loadField(baseKey, cb) {
-    sendLog('content', `Loading field ${baseKey}`);
-    storageApi.get(`${baseKey}_chunks`, items => {
-      if (chrome.runtime.lastError) {
-        const errorMsg = chrome.runtime.lastError.message;
-        sendLog('content', `LOAD ERROR for ${baseKey}_chunks: ${errorMsg}`);
-        console.error('Boost content load error:', errorMsg);
-        cb('');
-        return;
-      }
-
-      const numChunks = items[`${baseKey}_chunks`] || 0;
-      sendLog('content', `Num chunks for ${baseKey}: ${numChunks}`);
-      if (numChunks === 0) {
-        cb('');
-        return;
-      }
-
-      const chunkKeys = [];
-      for (let i = 0; i < numChunks; i++) {
-        chunkKeys.push(`${baseKey}_${i}`);
-      }
-
-      storageApi.get(chunkKeys, ch => {
-        if (chrome.runtime.lastError) {
-          const errorMsg = chrome.runtime.lastError.message;
-          sendLog('content', `LOAD ERROR for ${baseKey} chunks: ${errorMsg}`);
-          console.error('Boost content load error:', errorMsg);
-          cb('');
-          return;
-        }
-
-        let value = '';
-        let missingChunks = 0;
-        for (let i = 0; i < numChunks; i++) {
-          const chunk = ch[`${baseKey}_${i}`];
-          if (chunk) {
-            value += chunk;
-          } else {
-            missingChunks++;
-            sendLog('content', `LOAD WARNING: Missing chunk ${baseKey}_${i}`);
-          }
-        }
-
-        if (missingChunks > 0) {
-          sendLog('content', `LOAD WARNING: ${missingChunks}/${numChunks} chunks missing for ${baseKey}`);
-        }
-        cb(value);
-      });
-    });
-  }
-
-  // Load data with old-format migration to chunks + base64, then chunked load
+  // Batched loadData: 1 storage.get for unconfigured/disabled/legacy hosts,
+  // 2 storage.get calls total for enabled chunked hosts (was 4-6 serial calls).
   function loadData(host, callback) {
-    sendLog('content', `Checking old format for ${host}`);
-    storageApi.get(host, items => {
+    const enabledKey = `${host}_enabled`;
+    const jsCountKey = `${host}_js_chunks`;
+    const cssCountKey = `${host}_css_chunks`;
+
+    storageApi.get([host, enabledKey, jsCountKey, cssCountKey], items => {
       if (chrome.runtime.lastError) {
         const errorMsg = chrome.runtime.lastError.message;
-        sendLog('content', `LOAD ERROR checking old format for ${host}: ${errorMsg}`);
+        sendLog('content', `LOAD ERROR for ${host}: ${errorMsg}`);
         console.error('Boost content load error:', errorMsg);
         callback({ js: '', css: '', enabled: false });
         return;
       }
 
-      if (items[host]) {
+      if (enabledKey in items) {
+        const enabled = items[enabledKey] === true;
+        if (!enabled) {
+          callback({ js: '', css: '', enabled: false });
+          return;
+        }
+
+        const jsCount = items[jsCountKey] || 0;
+        const cssCount = items[cssCountKey] || 0;
+        const chunkKeys = [];
+        for (let i = 0; i < jsCount; i++) chunkKeys.push(`${host}_js_${i}`);
+        for (let i = 0; i < cssCount; i++) chunkKeys.push(`${host}_css_${i}`);
+
+        if (chunkKeys.length === 0) {
+          callback({ js: '', css: '', enabled: true });
+          return;
+        }
+
+        storageApi.get(chunkKeys, chunks => {
+          if (chrome.runtime.lastError) {
+            const errorMsg = chrome.runtime.lastError.message;
+            sendLog('content', `LOAD ERROR for ${host} chunks: ${errorMsg}`);
+            console.error('Boost content load error:', errorMsg);
+            callback({ js: '', css: '', enabled: false });
+            return;
+          }
+
+          let encodedJs = '';
+          for (let i = 0; i < jsCount; i++) {
+            const chunk = chunks[`${host}_js_${i}`];
+            if (chunk) encodedJs += chunk;
+            else sendLog('content', `LOAD WARNING: Missing chunk ${host}_js_${i}`);
+          }
+
+          let encodedCss = '';
+          for (let i = 0; i < cssCount; i++) {
+            const chunk = chunks[`${host}_css_${i}`];
+            if (chunk) encodedCss += chunk;
+            else sendLog('content', `LOAD WARNING: Missing chunk ${host}_css_${i}`);
+          }
+
+          callback({
+            js: decodeScript(encodedJs),
+            css: decodeScript(encodedCss),
+            enabled: true
+          });
+        });
+        return;
+      }
+
+      if (items[host] && typeof items[host] === 'object') {
         // Old single-key format: migrate to chunked + encoded
         const oldData = items[host];
         sendLog('content', `Old format found, migrating to chunks + base64 for ${host}`);
-        // Mimic saveData for migration (encode and chunk, remove old)
         const encodedJs = encodeScript(oldData.js || '');
         const encodedCss = encodeScript(oldData.css || '');
         const sets = {};
-        sets[`${host}_enabled`] = oldData.enabled;
+        sets[enabledKey] = oldData.enabled === true;
         const CHUNK_SIZE = 7000;
-        function chunkAndSet(baseKey, value, sets) {
+        function chunkAndSet(baseKey, value) {
           if (value.length === 0) {
             sets[`${baseKey}_chunks`] = 0;
             return;
           }
-          const chunks = [];
+          let n = 0;
           for (let i = 0; i < value.length; i += CHUNK_SIZE) {
-            chunks.push(value.substring(i, i + CHUNK_SIZE));
+            sets[`${baseKey}_${n++}`] = value.substring(i, i + CHUNK_SIZE);
           }
-          sets[`${baseKey}_chunks`] = chunks.length;
-          chunks.forEach((chunk, i) => {
-            sets[`${baseKey}_${i}`] = chunk;
-          });
+          sets[`${baseKey}_chunks`] = n;
         }
-        chunkAndSet(`${host}_js`, encodedJs, sets);
-        chunkAndSet(`${host}_css`, encodedCss, sets);
-        sendLog('content', `Migration: Encoded JS (${encodedJs.length}), CSS (${encodedCss.length})`);
+        chunkAndSet(`${host}_js`, encodedJs);
+        chunkAndSet(`${host}_css`, encodedCss);
         storageApi.set(sets, () => {
           if (chrome.runtime.lastError) {
             sendLog('content', `MIGRATION ERROR for ${host}: ${chrome.runtime.lastError.message}`);
-            // Return old data anyway
             callback(oldData);
             return;
           }
@@ -157,29 +165,7 @@
         return;
       }
 
-      // Load from chunked format (encoded)
-      sendLog('content', `Loading chunked format for ${host}`);
-      storageApi.get(`${host}_enabled`, en => {
-        if (chrome.runtime.lastError) {
-          const errorMsg = chrome.runtime.lastError.message;
-          sendLog('content', `LOAD ERROR for ${host}_enabled: ${errorMsg}`);
-          console.error('Boost content load error:', errorMsg);
-          callback({ js: '', css: '', enabled: false });
-          return;
-        }
-
-        const enabled = en[`${host}_enabled`] === true;
-        sendLog('content', `Enabled? ${enabled}`);
-        loadField(`${host}_js`, encodedJs => {
-          const js = decodeScript(encodedJs);
-          sendLog('content', `JS decoded, length ${js.length}`);
-          loadField(`${host}_css`, encodedCss => {
-            const css = decodeScript(encodedCss);
-            sendLog('content', `CSS decoded, length ${css.length}`);
-            callback({ js, css, enabled });
-          });
-        });
-      });
+      callback({ js: '', css: '', enabled: false });
     });
   }
 

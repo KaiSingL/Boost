@@ -21,17 +21,50 @@ chrome.runtime.onStartup.addListener(() => {
 });
 
 const MAX_LOGS = 500;
+const LOG_FLUSH_DELAY_MS = 150;
+const LOG_BATCH_LIMIT = 25;
 
-// Centralized log function
-async function log(source, message) {
-  try {
-    const { boost_logs: logs = [] } = await chrome.storage.local.get('boost_logs');
-    logs.push({ timestamp: new Date().toISOString(), source, message });
-    if (logs.length > MAX_LOGS) logs.shift();
-    await chrome.storage.local.set({ boost_logs: logs });
-  } catch (e) {
-    console.error(`Background log failed: ${e}`);
+let pendingLogs = [];
+let logFlushTimer = null;
+let logFlushChain = Promise.resolve();
+
+function flushLogs() {
+  if (logFlushTimer !== null) {
+    clearTimeout(logFlushTimer);
+    logFlushTimer = null;
   }
+  if (pendingLogs.length === 0) return logFlushChain;
+
+  const batch = pendingLogs;
+  pendingLogs = [];
+
+  // Serialize storage read-modify-write flushes so rapid logs never overwrite each other
+  logFlushChain = logFlushChain.then(async () => {
+    try {
+      const { boost_logs: logs = [] } = await chrome.storage.local.get('boost_logs');
+      logs.push(...batch);
+      const trimmed = logs.length > MAX_LOGS ? logs.slice(-MAX_LOGS) : logs;
+      await chrome.storage.local.set({ boost_logs: trimmed });
+    } catch (e) {
+      console.error(`Background log flush failed: ${e}`);
+    }
+  });
+
+  return logFlushChain;
+}
+
+// Centralized log function (batched + serialized to avoid write amplification and lost logs)
+function log(source, message) {
+  pendingLogs.push({ timestamp: new Date().toISOString(), source, message });
+  if (pendingLogs.length >= LOG_BATCH_LIMIT) {
+    return flushLogs();
+  }
+  if (logFlushTimer === null) {
+    logFlushTimer = setTimeout(() => {
+      flushLogs();
+    }, LOG_FLUSH_DELAY_MS);
+  }
+  return logFlushChain;
 }
 
 // Helper for styled console logs while capturing plain message
@@ -41,18 +74,23 @@ function styledLog(...args) {
   log('background', message);
 }
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+
 // Helpers for base64 encoding/decoding to avoid escaping issues
 function decodeScript(encoded) {
+  if (!encoded) return '';
   try {
-    return decodeURIComponent(escape(atob(encoded)));
+    const bin = atob(encoded);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    try {
+      return utf8Decoder.decode(bytes);
+    } catch (e) {
+      return bin; // Legacy Latin-1 btoa fallback
+    }
   } catch (e) {
     console.warn('Decode failed, using raw (possible corruption):', e);
-    try {
-      return atob(encoded);
-    } catch (e2) {
-      console.error('Raw decode failed:', e2);
-      return encoded; // Ultimate fallback
-    }
+    return encoded;
   }
 }
 
@@ -180,33 +218,56 @@ async function injectBoost(tabId, frameId, jsCode = '', cssCode = '', hostname =
   styledLog(`%cBoost 🚀 Injection complete on ${hostname}`, 'background: #0d6efd; color: white; font-weight: bold; padding: 5px 10px; border-radius: 6px;');
 }
 
-async function loadCode(baseKey) {
-  const countKey = `${baseKey}_chunks`;
-  const { [countKey]: count = 0 } = await storageApi.get(countKey);
+// Batched host loader: 1 storage.get for unconfigured/disabled/legacy hosts,
+// 2 storage.get calls total for configured chunked hosts (was 2-5 serial calls).
+async function loadHostForInjection(hostname) {
+  const enabledKey = `${hostname}_enabled`;
+  const jsCountKey = `${hostname}_js_chunks`;
+  const cssCountKey = `${hostname}_css_chunks`;
 
-  if (chrome.runtime.lastError) {
-    const errorMsg = chrome.runtime.lastError.message;
-    log('background', `LOAD ERROR for ${countKey}: ${errorMsg}`);
-    console.error('Boost background load error:', errorMsg);
-    return '';
+  const meta = await storageApi.get([hostname, enabledKey, jsCountKey, cssCountKey]);
+
+  if (enabledKey in meta) {
+    if (meta[enabledKey] !== true) {
+      return { configured: true, enabled: false, jsCode: '', cssCode: '' };
+    }
+
+    const jsCount = meta[jsCountKey] || 0;
+    const cssCount = meta[cssCountKey] || 0;
+    const chunkKeys = [];
+    for (let i = 0; i < jsCount; i++) chunkKeys.push(`${hostname}_js_${i}`);
+    for (let i = 0; i < cssCount; i++) chunkKeys.push(`${hostname}_css_${i}`);
+
+    if (chunkKeys.length === 0) {
+      return { configured: true, enabled: true, jsCode: '', cssCode: '' };
+    }
+
+    const chunks = await storageApi.get(chunkKeys);
+
+    let jsEncoded = '';
+    for (let i = 0; i < jsCount; i++) jsEncoded += chunks[`${hostname}_js_${i}`] ?? '';
+    let cssEncoded = '';
+    for (let i = 0; i < cssCount; i++) cssEncoded += chunks[`${hostname}_css_${i}`] ?? '';
+
+    const jsCode = decodeScript(jsEncoded);
+    const cssCode = decodeScript(cssEncoded);
+    return { configured: true, enabled: true, jsCode, cssCode };
   }
 
-  if (count === 0) return '';
-
-  const keys = Array.from({ length: count }, (_, i) => `${baseKey}_${i}`);
-  const chunks = await storageApi.get(keys);
-
-  if (chrome.runtime.lastError) {
-    const errorMsg = chrome.runtime.lastError.message;
-    log('background', `LOAD ERROR for ${baseKey} chunks: ${errorMsg}`);
-    console.error('Boost background load error:', errorMsg);
-    return '';
+  const oldData = meta[hostname];
+  if (oldData && typeof oldData === 'object') {
+    if (!oldData.enabled) {
+      return { configured: true, enabled: false, jsCode: '', cssCode: '' };
+    }
+    return {
+      configured: true,
+      enabled: true,
+      jsCode: oldData.js || '',
+      cssCode: oldData.css || ''
+    };
   }
 
-  let encoded = keys.reduce((acc, key) => acc + (chunks[key] ?? ''), '');
-  const decoded = decodeScript(encoded);
-  log('background', `LOAD: Decoded ${baseKey} (${decoded.length} chars) from ${count} chunks`);
-  return decoded;
+  return { configured: false, enabled: false, jsCode: '', cssCode: '' };
 }
 
 // Listen for log messages from content.js
@@ -230,54 +291,24 @@ chrome.webNavigation.onCommitted.addListener(async (details) => {
     return;
   }
 
-  log('background', `Injection check for ${hostname} (enabled key: ${hostname}_enabled)`);
-
   // Make sure legacy sync data has been copied into local before reading.
   await ensureStorageMigrated();
 
-  const enabledKey = `${hostname}_enabled`;
-  const enabledRes = await storageApi.get(enabledKey);
-
-  if (chrome.runtime.lastError) {
-    log('background', `LOAD ERROR for ${enabledKey}: ${chrome.runtime.lastError.message}`);
+  let data;
+  try {
+    data = await loadHostForInjection(hostname);
+  } catch (e) {
+    log('background', `LOAD ERROR for ${hostname}: ${e?.message || e}`);
     return;
   }
 
-  let jsCode = '';
-  let cssCode = '';
-  let enabled = false;
+  if (!data.configured) return;
 
-  if (enabledKey in enabledRes) {
-    // New chunked format
-    enabled = enabledRes[enabledKey] === true;
-
-    if (enabled) {
-      jsCode = await loadCode(`${hostname}_js`);
-      cssCode = await loadCode(`${hostname}_css`);
-      log('background', `Loaded enabled chunks: JS ${jsCode.length}, CSS ${cssCode.length} chars`);
-    }
-  } else {
-    // Fallback to old single-object format
-    const oldRes = await storageApi.get([hostname]);
-
-    if (chrome.runtime.lastError) {
-      log('background', `LOAD ERROR for old format ${hostname}: ${chrome.runtime.lastError.message}`);
-    } else {
-      const oldData = oldRes[hostname];
-
-      if (oldData?.enabled) {
-        enabled = true;
-        jsCode = oldData.js || '';
-        cssCode = oldData.css || '';
-        log('background', `Loaded old format: JS ${jsCode.length}, CSS ${cssCode.length} chars`);
-      }
-    }
-  }
-
-  if (!enabled || (!jsCode.trim() && !cssCode.trim())) {
+  if (!data.enabled || (!data.jsCode.trim() && !data.cssCode.trim())) {
     log('background', `Skipping injection: disabled or empty for ${hostname}`);
     return;
   }
 
-  await injectBoost(details.tabId, details.frameId, jsCode, cssCode, hostname);
+  log('background', `Loaded for ${hostname}: JS ${data.jsCode.length}, CSS ${data.cssCode.length} chars`);
+  await injectBoost(details.tabId, details.frameId, data.jsCode, data.cssCode, hostname);
 });
