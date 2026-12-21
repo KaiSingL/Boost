@@ -14,10 +14,12 @@
   "permissions": [
     "storage",
     "tabs",
+    "debugger",
     "scripting",
     "userScripts",
     "webNavigation",
-    "alarms"
+    "alarms",
+    "tabGroups"
   ],
   "host_permissions": [
     "<all_urls>"

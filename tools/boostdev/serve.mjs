@@ -51,8 +51,10 @@ function encodeFrame(text) {
 }
 
 function parseFrame(buf, state) {
-  // Returns {opcode, payload} or null if incomplete. state tracks partial data.
-  if (!buf.length) return null;
+  // Returns {fin, opcode, payload} or null if incomplete. Fragmentation
+  // (FIN bit / continuation frames) is handled by the caller.
+  if (buf.length < 2) return null;
+  const fin = (buf[0] & 0x80) !== 0;
   const opcode = buf[0] & 0x0f;
   const masked = (buf[1] & 0x80) !== 0;
   let len = buf[1] & 0x7f;
@@ -62,7 +64,9 @@ function parseFrame(buf, state) {
     len = buf.readUInt16BE(off); off += 2;
   } else if (len === 127) {
     if (buf.length < off + 8) return null;
-    len = Number(buf.readBigUInt64BE(off)); off += 8;
+    const big = buf.readBigUInt64BE(off); off += 8;
+    if (big > BigInt(64 * 1024 * 1024)) { state.close(); return null; }
+    len = Number(big);
   }
   const maskKey = masked ? buf.subarray(off, off + 4) : null;
   if (masked) off += 4;
@@ -72,26 +76,32 @@ function parseFrame(buf, state) {
     for (let i = 0; i < payload.length; i++) payload[i] ^= maskKey[i % 4];
   }
   state.consume(off + len);
-  return { opcode, payload: payload.toString("utf8") };
+  return { fin, opcode, payload };
 }
 
 class WsConn {
   constructor(socket) {
     this.socket = socket;
-    this.state = { buf: Buffer.alloc(0), consume: (n) => { this.state.buf = this.state.buf.subarray(n); } };
+    this.state = {
+      buf: Buffer.alloc(0),
+      consume: (n) => { this.state.buf = this.state.buf.subarray(n); },
+      close: () => this.close()
+    };
     this.onmessage = null;
     this.onclose = null;
     this.closed = false;
+    this.frags = [];
+    this.fragOp = 0;
     socket.on("data", (chunk) => this.onData(chunk));
     socket.on("close", () => this.onClosed());
     socket.on("error", () => this.onClosed());
   }
   onData(chunk) {
-    this.state.buf = Buffer.concat([this.state.buf, chunk]);
-    if (this.state.buf.length > 4 * 1024 * 1024) { this.close(); return; }
+    this.state.buf = this.state.buf.length ? Buffer.concat([this.state.buf, chunk]) : chunk;
+    if (this.state.buf.length > 64 * 1024 * 1024) { this.close(); return; }
     for (;;) {
       let frame;
-      try { frame = parseFrame(this.state.buf, this.state.stateless ? null : this.state); } catch (_) { this.close(); return; }
+      try { frame = parseFrame(this.state.buf, this.state); } catch (_) { this.close(); return; }
       if (!frame) return;
       if (frame.opcode === 0x8) { this.close(); return; } // close
       if (frame.opcode === 0x9) { // ping -> pong
@@ -99,7 +109,26 @@ class WsConn {
         try { this.socket.write(pong); } catch (_) {}
         continue;
       }
-      if (frame.opcode === 0x1 && this.onmessage) this.onmessage(frame.payload);
+      if (frame.opcode === 0xa) continue; // pong
+      // Data frames: browsers fragment large messages (text frame FIN=0,
+      // then continuation frames opcode 0). Reassemble until FIN before
+      // dispatching — otherwise big replies (screenshots) parse as partial
+      // JSON and get dropped silently.
+      if (frame.opcode === 0x1 || frame.opcode === 0x2) {
+        this.frags = [frame.payload];
+        this.fragOp = frame.opcode;
+      } else if (frame.opcode === 0x0) {
+        if (!this.frags.length) { this.close(); return; }
+        this.frags.push(frame.payload);
+      } else {
+        continue;
+      }
+      if (!frame.fin) continue;
+      const full = this.frags.length === 1 ? this.frags[0] : Buffer.concat(this.frags);
+      const op = this.fragOp;
+      this.frags = [];
+      this.fragOp = 0;
+      if (op === 0x1 && this.onmessage) this.onmessage(full.toString("utf8"));
     }
   }
   send(text) {
@@ -244,10 +273,13 @@ function log(...a) { console.log("[boostdev]", ...a); }
 
 const keepAlive = setInterval(() => {
   if (ext && ext.readyState === 1) {
-    // protocol-level ping frame
+    // Application-level ping: a JSON message (not just a WS protocol ping
+    // frame, which the network stack answers without waking the worker)
+    // reaches the service worker and resets its idle timer.
     try { ext.socket.write(Buffer.from([0x89, 0x00])); } catch (_) {}
+    try { ext.send(JSON.stringify({ type: "ping" })); } catch (_) {}
   }
-}, 20000);
+}, 15000);
 keepAlive.unref?.();
 
 server.listen(PORT, "127.0.0.1", () => {
