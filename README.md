@@ -308,8 +308,10 @@ It drives the browser through a bridge that lives inside Boost itself
 (`bridge.js`, dormant unless a locally generated `bridge-config.json` is
 present), or through ego lite (`--driver ego`) or any Chromium CDP endpoint
 (`--cdp` / `BOOSTDEV_CDP`). See `tools/boostdev/README.md`. The boostdev
-sources live in `tools/`, and the generated `bridge-config.json` is excluded
-from release zips together with `tools/` and `docs/`.
+sources live in `tools/` and ship in release zips so users can let an agent
+build their own scripts; the locally generated `bridge-config.json` and the
+relay's `tools/boostdev/state/` (auth token) are excluded from release zips,
+as are `docs/` and `examples/`.
 
 ## 🔒 Privacy & Security
 

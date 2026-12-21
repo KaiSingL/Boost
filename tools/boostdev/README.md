@@ -31,6 +31,17 @@ inside a grey tab group titled **agent** — the user can click it to watch
 work, and commands never activate it or focus the window. Close it with
 `boostdev close` (or close the group).
 
+### From a release zip
+
+Release zips include `tools/boostdev/` (and the dormant bridge inside
+Boost), so any user can let an agent build their own scripts: unzip, run
+`node tools/boostdev/boostdev.mjs serve` once (writes `bridge-config.json`
+next to `manifest.json`), reload Boost in `chrome://extensions`, and point
+the agent at `tools/boostdev/README.md`. Keep Boost's **Allow User Scripts**
+toggle on when the agent installs scripts for strict-CSP sites (e.g. x.com).
+The zip never contains `bridge-config.json` or `tools/boostdev/state/`, so
+every machine generates its own token on first `serve`.
+
 ## How the dev tab stays alive (browse's model)
 
 Chrome freezes and discards inactive tabs; script calls into a frozen tab

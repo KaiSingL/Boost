@@ -224,7 +224,7 @@ Release steps (matching commits `v2.5.6`, `v2.6.0`):
 
 The tag push triggers `.github/workflows/package.yml`, which:
 - Fails if the tag doesn't match the `manifest.json` version
-- Builds `Boost-vX.Y.Z.zip` via `zipper.zsh` (manifest at zip root, no dev files)
+- Builds `Boost-vX.Y.Z.zip` via `zipper.zsh` (manifest at zip root; `docs/`, `examples/`, `bridge-config.json` and the local relay state `tools/boostdev/state/` are excluded; the `tools/boostdev` agent tooling ships so users can let an agent build their own scripts)
 - Uploads the artifact and creates the GitHub Release with auto-generated notes
 
 Smoke-test the workflow without releasing: `gh workflow run Package --ref main`

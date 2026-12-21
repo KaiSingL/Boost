@@ -18,7 +18,6 @@ $exclusions = @(
     ".gitignore",
     "examples", 
     "docs",
-    "tools",
     "README.md",
     "AGENTS.md", 
     "zipper.zsh", 
@@ -37,9 +36,25 @@ Write-Host "DEBUG: Gathering items to include..." -ForegroundColor Green
 $itemsToInclude = Get-ChildItem -Exclude $exclusions
 Write-Host "DEBUG: Items to include: $($itemsToInclude.Name -join ', ')" -ForegroundColor Green
 
-# Create the zip archive with the filtered items
-Write-Host "DEBUG: Creating zip archive..." -ForegroundColor Green
-$itemsToInclude | Compress-Archive -DestinationPath $zipFile -CompressionLevel Optimal
+# Stage a copy so nested dev-only paths can be dropped as well. The boostdev
+# agent tooling (tools/boostdev) ships in release zips so users can let an
+# agent build their own scripts — but its LOCAL relay state (token) and the
+# locally generated bridge-config.json must never leave this machine.
+$stage = Join-Path $env:TEMP ("boost-zip-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $stage | Out-Null
+try {
+    foreach ($item in $itemsToInclude) {
+        Copy-Item -LiteralPath $item.FullName -Destination $stage -Recurse -Force
+    }
+    Remove-Item -LiteralPath (Join-Path $stage 'tools/boostdev/state') -Recurse -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $stage "bridge-config.json") -Force -ErrorAction SilentlyContinue
+
+    # Create the zip archive with the staged items
+    Write-Host "DEBUG: Creating zip archive..." -ForegroundColor Green
+    Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zipFile -CompressionLevel Optimal
+} finally {
+    Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 # Verify the zip was created
 if (Test-Path $zipFile) {
