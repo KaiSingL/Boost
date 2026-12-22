@@ -309,8 +309,9 @@ It drives the browser through a bridge that lives inside Boost itself
 present), or through ego lite (`--driver ego`) or any Chromium CDP endpoint
 (`--cdp` / `BOOSTDEV_CDP`). See `tools/boostdev/README.md`. The boostdev
 sources live in `tools/` and ship in release zips so users can let an agent
-build their own scripts (the bundled agent skill `skills/boost-script-dev/SKILL.md`
-walks an agent through the whole dev loop); the locally generated `bridge-config.json` and the
+build their own scripts (the bundled agent skill
+`.opencode/skills/boost-script-dev/SKILL.md` walks an agent through the whole
+dev loop); the locally generated `bridge-config.json` and the
 relay's `tools/boostdev/state/` (auth token) are excluded from release zips,
 as are `docs/` and `examples/`.
 
