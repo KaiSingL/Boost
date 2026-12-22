@@ -1,16 +1,20 @@
+/* Boost-module-isolation: each module below is wrapped in try/catch; failures go to window.__tcoDiag. */
 /* ============================================================
  * Working with Threads — Classic Mail workspace for threads.com
  * Boost build · converted from threads-outlook v1.7.3 (MIT)
  * Source: https://github.com/derekloomo/threads-outlook
  *
  * Bundle layout (single MAIN-world script, original DAG order):
- *   1. this shim            — host guard + install guard
- *   2. net-tap.js           — passive GraphQL/Relay + data-sjs tap
+ *   1. this shim            — host guard + install guard + diagnostics
+ *   2. net-tap.js           — passive GraphQL/Relay + data-sjs tap (regex fast path)
  *   3. preload.js           — pre-paint boot cover / tab disguise
- *   4. 21 app modules       — config…shell (unchanged)
- *   5. runtime.js           — config storage swapped to localStorage
- *   6. settings panel       — replaces the extension popup UI
+ *   4. 21 app modules       — config…shell (store patched to hydrate cache)
+ *   5. store-cache.js       — warm-boot feed snapshot (localStorage)
+ *   6. runtime.js           — config storage swapped to localStorage
+ *   7. watchdog.js          — empty-feed banner (data-source drift guard)
+ *   8. settings panel       — replaces the extension popup UI + diagnostics
  *
+ * Each module is wrapped in try/catch by the build (module isolation).
  * Settings: gear button (bottom-right) or Alt+Shift+O (in-page).
  * Dev loop: window.__tcoBoostDev.stop() before re-injecting.
  * ============================================================ */
@@ -20,13 +24,32 @@
   if (!THREADS_HOST_RE.test(String(location.hostname || ''))) return;
   if (window.__tcoBoost) return; // already installed in this document
   window.__tcoBoost = {
-    VERSION: '1.7.3-boost.1',
+    VERSION: '1.7.3-boost.2',
     CONFIG_KEY: 'tco-config-boost-v1',
     SOURCE: 'https://github.com/derekloomo/threads-outlook'
   };
+
+  // Diagnostics registry: module errors, tap counters, cache state.
+  // Read by the settings panel + the watchdog banner.
+  const diag = {
+    errors: [],
+    taps: { scanned: 0, emitted: 0, received: 0, parsed: 0 },
+    cache: { hydrated: 0, savedAt: 0, bytes: 0, lastError: '' },
+    marks: {},
+    startedAt: Date.now()
+  };
+  diag.report = (file, err) => {
+    const message = err && err.message ? String(err.message) : String(err);
+    diag.errors.push({ file: String(file || ''), message: message.slice(0, 240), at: Date.now() });
+    if (diag.errors.length > 30) diag.errors.splice(0, diag.errors.length - 30);
+    try { console.warn('[TCO] module failed (' + file + '):', err); } catch (_) {}
+  };
+  diag.marks.eval = Math.round(performance.now());
+  window.__tcoDiag = diag;
 })();
 
-/* ===== app/net-tap.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/net-tap.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -44,44 +67,10 @@
   const ringBuffer = [];
   let bridgeReady = false;
 
+    // Boost build: single-pass relevance probe (was 35 sequential String.includes scans per payload).
+  const INTERESTING_TOKEN_RE = new RegExp("\"thread_items\"|\"edges\"|\"media\"|\"taken_at\"|\"direct_v2\"|\"thread_v2_id\"|\"inbox\"|\"thread_title\"|\"viewer_id\"|\"reply_control\"|\"text_post_app_info\"|\"quoted_post\"|\"xdt_create_reply\"|xdt_|Following|Liked|BarcelonaLikedPageViewerQuery|LikedPageViewer|Saved|saved_posts|saved_media|BarcelonaSaved|SavedPageViewer|SavedPosts|xdt_api__v1__feed__saved|ForYou|Timeline|BarcelonaMessages|slide_mailbox|SlideThread|SlideMessage|THMessaging|THViewer|threads_by_folder|/messages");
   function hasInterestingToken(text) {
-    return (
-      text.includes('"thread_items"') ||
-      text.includes('"edges"') ||
-      text.includes('"media"') ||
-      text.includes('"taken_at"') ||
-      text.includes('"direct_v2"') ||
-      text.includes('"thread_v2_id"') ||
-      text.includes('"inbox"') ||
-      text.includes('"thread_title"') ||
-      text.includes('"viewer_id"') ||
-      text.includes('"reply_control"') ||
-      text.includes('"text_post_app_info"') ||
-      text.includes('"quoted_post"') ||
-      text.includes('"xdt_create_reply"') ||
-      text.includes('xdt_') ||
-      text.includes('Following') ||
-      text.includes('Liked') ||
-      text.includes('BarcelonaLikedPageViewerQuery') ||
-      text.includes('LikedPageViewer') ||
-      text.includes('Saved') ||
-      text.includes('saved_posts') ||
-      text.includes('saved_media') ||
-      text.includes('BarcelonaSaved') ||
-      text.includes('SavedPageViewer') ||
-      text.includes('SavedPosts') ||
-      text.includes('xdt_api__v1__feed__saved') ||
-      text.includes('ForYou') ||
-      text.includes('Timeline') ||
-      text.includes('BarcelonaMessages') ||
-      text.includes('slide_mailbox') ||
-      text.includes('SlideThread') ||
-      text.includes('SlideMessage') ||
-      text.includes('THMessaging') ||
-      text.includes('THViewer') ||
-      text.includes('threads_by_folder') ||
-      text.includes('/messages')
-    );
+    return typeof text === 'string' && INTERESTING_TOKEN_RE.test(text);
   }
 
   function hasSlidePayloadKeys(obj) {
@@ -122,6 +111,7 @@
 
   function emitRaw(rawText, meta = null) {
     if (typeof rawText !== 'string' || !rawText) return;
+    if (window.__tcoDiag) window.__tcoDiag.taps.emitted++;
     if (!bridgeReady) {
       ringBuffer.push({ rawText, meta });
       if (ringBuffer.length > MAX_BUFFER_SIZE) {
@@ -183,6 +173,7 @@
   }
 
   function tryFilterAndEmit(rawText, meta = null) {
+    if (window.__tcoDiag) window.__tcoDiag.taps.scanned++;
     if (!rawText || typeof rawText !== 'string') {
       if (meta && !meta.ok) {
         emitRaw(JSON.stringify({ errors: [{ message: `HTTP ${meta.status || 0}` }] }), meta);
@@ -360,8 +351,12 @@
   }
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/net-tap.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/preload.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/preload.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -422,8 +417,12 @@
   }, 10000);
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/preload.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/config.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/config.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -1219,8 +1218,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/config.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/schema.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/schema.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -1708,8 +1711,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/schema.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/extractors/relay-parser.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/extractors/relay-parser.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -3982,8 +3989,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/extractors/relay-parser.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/core/icons.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/core/icons.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -4073,8 +4084,12 @@
   });
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/core/icons.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/core/dom.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/core/dom.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -4225,8 +4240,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/core/dom.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/core/store.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/core/store.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -4490,6 +4509,12 @@
           } catch (_) {}
         }
       }
+      // Boost build: hydrate last session's feed snapshot before live data arrives.
+      try {
+        if (window.TCO && window.TCO.StoreCache && window.TCO.StoreCache.hydrateInto) {
+          window.TCO.StoreCache.hydrateInto(this);
+        }
+      } catch (_) {}
     }
 
     get selectedId() { return this.ui.selectedId; }
@@ -6501,8 +6526,12 @@
   TCO.Store = Store;
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/core/store.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/core/view-registry.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/core/view-registry.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -6568,8 +6597,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/core/view-registry.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/extractors/dom-utils.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/extractors/dom-utils.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -6765,8 +6798,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/extractors/dom-utils.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/extractors/feed-adapter.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/extractors/feed-adapter.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -8265,6 +8302,10 @@
       const payloads = TCO.RelayParser?.parseTapMessagePayloads
         ? TCO.RelayParser.parseTapMessagePayloads(event.data)
         : parseFallbackTapPayloads(event.data);
+      if (window.__tcoDiag) {
+        window.__tcoDiag.taps.received++;
+        window.__tcoDiag.taps.parsed += payloads.length;
+      }
       for (const payload of payloads) {
         try {
           handleRelayTapMessage({ payload, meta: event.data.meta || null });
@@ -9230,8 +9271,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/extractors/feed-adapter.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/extractors/dm-adapter.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/extractors/dm-adapter.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -11478,8 +11523,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/extractors/dm-adapter.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/extractors/index.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/extractors/index.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -11537,8 +11586,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/extractors/index.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/nav/registry.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/nav/registry.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -11850,8 +11903,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/nav/registry.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/video-mirror.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/video-mirror.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -12202,8 +12259,12 @@
   TCO.VideoMirror = VideoMirror;
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/video-mirror.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/chrome-view.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/chrome-view.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -12602,8 +12663,12 @@
   TCO.ChromeView = ChromeView;
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/chrome-view.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/nav-view.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/nav-view.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -12730,8 +12795,12 @@
   TCO.NavView = NavView;
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/nav-view.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/feed-view.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/feed-view.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -15147,8 +15216,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/feed-view.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/dm-view.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/dm-view.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -16678,8 +16751,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/dm-view.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/sidebar-view.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/sidebar-view.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -16956,8 +17033,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/sidebar-view.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/contacts-view.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/contacts-view.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -17341,8 +17422,12 @@
   };
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/contacts-view.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/views/shell.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== app/views/shell.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -18271,8 +18356,207 @@
   TCO.MailboxView = MailboxView;
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/views/shell.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== app/runtime.js (threads-outlook v1.7.3, unmodified) ===== */
+/* ===== boost/store-cache ===== */
+try {
+/* ============================================================
+ * Boost build: warm-boot store cache (new).
+ * Saves a trimmed feed snapshot of the store to localStorage and
+ * hydrates it before network data lands, so reloads paint content
+ * immediately instead of waiting on live GraphQL.
+ * ============================================================ */
+(() => {
+  'use strict';
+  const TCO = (window.TCO = window.TCO || {});
+  const CACHE_KEY = 'tco-cache-v1';
+  const FEED_KEYS = ['for_you', 'following', 'liked', 'saved'];
+  const MAX_FEED_ITEMS = 80;
+  const TRIM_FEED_ITEMS = 40;
+  const MAX_CACHE_BYTES = 2 * 1024 * 1024;
+  const SAVE_DELAY_MS = 5000;
+
+  let saveTimer = null;
+  let dirty = false;
+
+  const diag = () => window.__tcoDiag;
+
+  function readRaw() {
+    try {
+      const raw = localStorage.getItem(CACHE_KEY);
+      if (!raw) return null;
+      const snap = JSON.parse(raw);
+      if (!snap || snap.v !== 1) return null;
+      return snap;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function countFeedItems(feeds) {
+    let n = 0;
+    for (const key of FEED_KEYS) n += Array.isArray(feeds[key]) ? feeds[key].length : 0;
+    return n;
+  }
+
+  function hydrateInto(store) {
+    try {
+      const snap = readRaw();
+      const posts = snap && snap.entities && snap.entities.posts;
+      const users = snap && snap.entities && snap.entities.users;
+      const feeds = snap && snap.collections && snap.collections.feedsByKey;
+      if (snap && posts && feeds) {
+        const batch = {
+          schemaVersion: (TCO.Schema && TCO.Schema.SCHEMA_VERSION) || '1.0',
+          source: 'boost-cache',
+          feedKey: null,
+          capturedAt: snap.savedAt || Date.now(),
+          entities: { users: users || {}, posts: posts, dmThreads: {}, dmMessages: {} },
+          collections: {
+            feedsByKey: feeds,
+            repliesByPostId: {},
+            ancestorsByPostId: {},
+            replyPageInfoByPostId: {},
+            dmMessageIdsByThreadId: {},
+            dmPageInfoByThreadId: {}
+          }
+        };
+        store.ingestBatch(batch, { append: true, commitFeed: true });
+        const hydrated = countFeedItems(feeds);
+        const d = diag();
+        if (d) {
+          d.cache.hydrated = hydrated;
+          d.cache.hydratedAt = Date.now();
+          d.cache.savedAt = snap.savedAt || 0;
+        }
+        if (hydrated > 0) console.info('[TCO] cache hydrated:', hydrated, 'items');
+      }
+    } catch (err) {
+      console.warn('[TCO] cache hydrate failed:', err);
+    }
+    // subscribe once per store for save triggers (also when no snapshot existed yet)
+    try {
+      if (store && typeof store.subscribe === 'function' && !store.__tcoCacheSub) {
+        store.__tcoCacheSub = true;
+        store.subscribe('feed', markDirty);
+        store.subscribe('reading', markDirty);
+      }
+    } catch (_) {}
+  }
+
+  function markDirty() {
+    dirty = true;
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => { saveTimer = null; if (dirty) flush(); }, SAVE_DELAY_MS);
+  }
+
+  function buildSnapshot(store) {
+    const feeds = (store.collections && store.collections.feedsByKey) || {};
+    const posts = (store.entities && store.entities.posts) || {};
+    const users = (store.entities && store.entities.users) || {};
+    const keep = new Set();
+    const feedsOut = {};
+    for (const key of FEED_KEYS) {
+      const list = Array.isArray(feeds[key]) ? feeds[key] : [];
+      const out = [];
+      for (let i = 0; i < list.length && out.length < MAX_FEED_ITEMS; i++) {
+        const id = String(list[i]);
+        if (!posts[id]) continue;
+        out.push(id);
+        keep.add(id);
+      }
+      feedsOut[key] = out;
+    }
+    const postsOut = {};
+    const userNames = new Set();
+    const addAuthor = (rec) => { if (rec && rec.username) userNames.add(String(rec.username)); };
+    for (const id of keep) {
+      const p = posts[id];
+      if (!p) continue;
+      postsOut[id] = p;
+      addAuthor(p.author);
+      if (p.quotedPost) addAuthor(p.quotedPost.author);
+      if (p.repostedPost) addAuthor(p.repostedPost.author);
+      addAuthor(p.replyToAuthor);
+    }
+    const usersOut = {};
+    for (const name of userNames) if (users[name]) usersOut[name] = users[name];
+    return {
+      v: 1,
+      savedAt: Date.now(),
+      entities: { users: usersOut, posts: postsOut },
+      collections: { feedsByKey: feedsOut }
+    };
+  }
+
+  function writeSnapshot(snap) {
+    try {
+      const json = JSON.stringify(snap);
+      if (json.length > MAX_CACHE_BYTES) return { ok: false, bytes: json.length, error: 'too-large' };
+      localStorage.setItem(CACHE_KEY, json);
+      const d = diag();
+      if (d) {
+        d.cache.savedAt = snap.savedAt;
+        d.cache.bytes = json.length;
+        d.cache.lastError = '';
+      }
+      return { ok: true, bytes: json.length };
+    } catch (err) {
+      return { ok: false, bytes: 0, error: String((err && err.name) || err) };
+    }
+  }
+
+  function flush() {
+    try {
+      const dd = diag();
+      if (dd && dd.cache && dd.cache.skipSave) return; // dev/benchmark override
+      const store = (TCO.Store && TCO.Store.getActive && TCO.Store.getActive()) ||
+        (TCO.Runtime && TCO.Runtime.getView && TCO.Runtime.getView() && TCO.Runtime.getView().store);
+      if (!store) return;
+      dirty = false;
+      const snap = buildSnapshot(store);
+      if (countFeedItems(snap.collections.feedsByKey) === 0) return; // never overwrite a good cache with an empty one
+      const res = writeSnapshot(snap);
+      if (!res.ok) {
+        // quota/size ladder: trim each feed to 40 and retry once
+        try {
+          for (const key of FEED_KEYS) {
+            snap.collections.feedsByKey[key] = (snap.collections.feedsByKey[key] || []).slice(0, TRIM_FEED_ITEMS);
+          }
+          const res2 = writeSnapshot(snap);
+          if (!res2.ok) {
+            const d = diag();
+            if (d) d.cache.lastError = String(res.error || 'write-failed');
+          }
+        } catch (_) {}
+      }
+    } catch (err) {
+      const d = diag();
+      if (d) d.cache.lastError = String((err && err.message) || err);
+    }
+  }
+
+  window.addEventListener('pagehide', flush);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flush();
+  });
+
+  TCO.StoreCache = {
+    hydrateInto,
+    flush,
+    markDirty,
+    clear() { try { localStorage.removeItem(CACHE_KEY); } catch (_) {} }
+  };
+})();
+
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("boost/store-cache", __tcoModErr); } catch (__tcoE) {}
+}
+
+/* ===== app/runtime.js ===== */
+try {
 (() => {
   'use strict';
 
@@ -18815,8 +19099,155 @@
   }
 })();
 
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("app/runtime.js", __tcoModErr); } catch (__tcoE) {}
+}
 
-/* ===== Boost settings panel (new) ===== */
+/* ===== boost/watchdog ===== */
+try {
+/* ============================================================
+ * Boost build: data-source watchdog (new).
+ * If the overlay is ready but the store still has zero items after
+ * 20s, show a banner instead of a silently empty mailbox — Meta may
+ * have changed the Relay/GraphQL shape the tap depends on.
+ * ============================================================ */
+(() => {
+  'use strict';
+  const TCO = (window.TCO = window.TCO || {});
+  if (window.__tcoWatch) return;
+  window.__tcoWatch = true;
+
+  const EMPTY_MS = 20000;
+  const POLL_MS = 2000;
+  let emptySince = 0;
+  let banner = null;
+  let dismissed = false;
+
+  function itemCount() {
+    try {
+      const view = TCO.Runtime && TCO.Runtime.getView && TCO.Runtime.getView();
+      if (view && typeof view.feedOrder !== 'undefined') return view.feedOrder.length;
+      const store = TCO.Store && TCO.Store.getActive && TCO.Store.getActive();
+      if (!store) return 0;
+      return store.getFolderFeedIds(store.folder).length;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  function removeBanner() {
+    if (banner) {
+      try { banner.remove(); } catch (_) {}
+      banner = null;
+    }
+  }
+
+  function showBanner() {
+    if (banner || dismissed) return;
+    const root = document.documentElement;
+    if (!root) return;
+    banner = document.createElement('div');
+    banner.className = 'tco-watch-banner';
+    banner.setAttribute('role', 'alert');
+
+    const text = document.createElement('span');
+    text.className = 'tco-watch-text';
+    const d = window.__tcoDiag;
+    let detail = '';
+    if (d) {
+      detail = ' (tap ' + d.taps.scanned + '/' + d.taps.emitted + '/' + d.taps.parsed + ', cache ' + d.cache.hydrated + ')';
+    }
+    text.textContent = 'Feed source may have changed — folders are still empty' + detail + '.';
+
+    const reloadBtn = document.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.className = 'tco-watch-btn';
+    reloadBtn.textContent = 'Reload';
+    reloadBtn.addEventListener('click', () => { try { location.reload(); } catch (_) {} });
+
+    const nativeBtn = document.createElement('button');
+    nativeBtn.type = 'button';
+    nativeBtn.className = 'tco-watch-btn';
+    nativeBtn.textContent = 'Switch to native Threads';
+    nativeBtn.addEventListener('click', () => {
+      removeBanner();
+      try { TCO.Runtime && TCO.Runtime.setEnabled && TCO.Runtime.setEnabled(false); } catch (_) {}
+    });
+
+    const closeBtn = document.createElement('button');
+    closeBtn.type = 'button';
+    closeBtn.className = 'tco-watch-close';
+    closeBtn.textContent = '×';
+    closeBtn.setAttribute('aria-label', 'Dismiss');
+    closeBtn.addEventListener('click', () => { dismissed = true; removeBanner(); });
+
+    banner.append(text, reloadBtn, nativeBtn, closeBtn);
+    root.appendChild(banner);
+  }
+
+  function markOnce(name) {
+    try {
+      const d = window.__tcoDiag;
+      if (d && d.marks && d.marks[name] == null) d.marks[name] = Math.round(performance.now());
+    } catch (_) {}
+  }
+
+  function tick() {
+    try {
+      markPrecise();
+      const dd = window.__tcoDiag;
+      if (dd && dd.taps.emitted > 0) markOnce('firstEmitted');
+      if (dd && dd.taps.received > 0) markOnce('firstReceived');
+      const ready = document.documentElement && document.documentElement.classList.contains('tco-ready');
+      if (!ready) { emptySince = 0; removeBanner(); return; }
+      markOnce('ready');
+      if (itemCount() > 0) {
+        markOnce('firstItems');
+        emptySince = 0;
+        removeBanner();
+        return;
+      }
+      if (!emptySince) emptySince = Date.now();
+      const timeout = Number(window.__tcoWatchMs) > 0 ? Number(window.__tcoWatchMs) : EMPTY_MS;
+      if (Date.now() - emptySince >= timeout) showBanner();
+    } catch (_) {}
+  }
+
+  // precise boot marks: class observer for tco-ready, rAF watch for first rendered rows
+  function markPrecise() {
+    try {
+      if (document.documentElement.classList.contains('tco-ready')) markOnce('ready');
+      const d = window.__tcoDiag;
+      if (d && d.marks.firstItems == null && itemCount() > 0) markOnce('firstItems');
+      if (d && d.marks.rows == null && document.querySelector('#tco-app-root .tco-row')) markOnce('rows');
+    } catch (_) {}
+    if (window.__tcoDiag && window.__tcoDiag.marks.rows != null) return false;
+    return true;
+  }
+  try {
+    new MutationObserver(() => markPrecise()).observe(document.documentElement, { attributes: true, attributeFilter: ['class'] });
+  } catch (_) {}
+  function rafLoop() {
+    if (markPrecise() && performance.now() < 30000) requestAnimationFrame(rafLoop);
+  }
+  requestAnimationFrame(rafLoop);
+
+  // fast poll for the first 20s, then settle to POLL_MS
+  let fastTicks = 0;
+  const fastTimer = setInterval(() => {
+    tick();
+    fastTicks++;
+    if (fastTicks >= 80) clearInterval(fastTimer);
+  }, 250);
+  setInterval(tick, POLL_MS);
+})();
+
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("boost/watchdog", __tcoModErr); } catch (__tcoE) {}
+}
+
+/* ===== boost/settings-panel ===== */
+try {
 /* ============================================================
  * Boost settings panel — replaces the extension's popup UI.
  * Gear button (bottom-right) + full config + Alt+Shift+O toggle.
@@ -18851,7 +19282,10 @@
       language: 'Language',
       scheme: 'Appearance',
       light: 'Light',
-      dark: 'Dark'
+      dark: 'Dark',
+      diag: 'Diagnostics',
+      diagCopy: 'Copy diagnostics',
+      diagCopied: 'Copied'
     },
     'zh-Hant': {
       title: 'Working with Threads — 設定',
@@ -18871,7 +19305,10 @@
       language: '語言',
       scheme: '外觀',
       light: '淺色',
-      dark: '深色'
+      dark: '深色',
+      diag: '診斷',
+      diagCopy: '複製診斷資訊',
+      diagCopied: '已複製'
     }
   };
   const t = () => STR[state.lang === 'zh-Hant' ? 'zh-Hant' : 'en'];
@@ -18941,6 +19378,74 @@
   }
   function sectionTitle(text) { return el('div', 'tco-p-section', text); }
 
+  function diagSnapshot() {
+    const d = window.__tcoDiag || { errors: [], taps: {}, cache: {} };
+    let items = 0;
+    try { items = (TCO && TCO.Runtime && TCO.Runtime.getView && TCO.Runtime.getView() && TCO.Runtime.getView().feedOrder.length) || 0; } catch (_) {}
+    return {
+      version: String(TCO && TCO.getBuildVersion ? TCO.getBuildVersion() : '') + ' · boost ' + String((window.__tcoBoost && window.__tcoBoost.VERSION) || ''),
+      host: location.host,
+      path: location.pathname,
+      items: items,
+      taps: Object.assign({}, d.taps || {}),
+      cache: {
+        hydrated: (d.cache && d.cache.hydrated) || 0,
+        bytes: (d.cache && d.cache.bytes) || 0,
+        saved: d.cache && d.cache.savedAt ? new Date(d.cache.savedAt).toLocaleTimeString() : '',
+        lastError: (d.cache && d.cache.lastError) || ''
+      },
+      errors: (d.errors || []).slice(-8)
+    };
+  }
+
+  function buildDiagnostics(L) {
+    const wrap = el('div', 'tco-p-diag');
+    const snap = diagSnapshot();
+    const t = snap.taps;
+    const c = snap.cache;
+    const lines = [
+      'items: ' + snap.items,
+      'tap: scanned ' + (t.scanned || 0) + ' · emitted ' + (t.emitted || 0) + ' · received ' + (t.received || 0) + ' · parsed ' + (t.parsed || 0),
+      'cache: ' + (c.hydrated || 0) + ' items · ' + Math.round((c.bytes || 0) / 1024) + ' KB' + (c.saved ? ' · saved ' + c.saved : '') + (c.lastError ? ' · ' + c.lastError : ''),
+      'errors: ' + snap.errors.length
+    ];
+    for (const line of lines) wrap.appendChild(el('div', 'tco-p-diag-line', line));
+    if (snap.errors.length) {
+      const list = el('div', 'tco-p-diag-errors');
+      for (const err of snap.errors) {
+        const time = new Date(err.at || Date.now()).toLocaleTimeString();
+        list.appendChild(el('div', 'tco-p-diag-err', time + ' ' + err.file + ': ' + err.message));
+      }
+      wrap.appendChild(list);
+    }
+    const copyBtn = el('button', 'tco-p-seg-btn tco-p-diag-copy', L.diagCopy);
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', () => {
+      const payload = JSON.stringify(diagSnapshot(), null, 2);
+      const done = () => {
+        copyBtn.textContent = L.diagCopied;
+        setTimeout(() => { try { copyBtn.textContent = L.diagCopy; } catch (_) {} }, 1500);
+      };
+      try {
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(payload).then(done, () => {});
+          return;
+        }
+      } catch (_) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = payload;
+        document.documentElement.appendChild(ta);
+        ta.select();
+        document.execCommand('copy');
+        ta.remove();
+        done();
+      } catch (_) {}
+    });
+    wrap.appendChild(copyBtn);
+    return wrap;
+  }
+
   // ---- panel --------------------------------------------------------------
   function buildPanel() {
     const cfg = readCfg();
@@ -19002,6 +19507,9 @@
       { label: L.light, value: 'light', onSelect: () => { patch({ colorScheme: 'light' }); refreshIfOpen(); } },
       { label: L.dark, value: 'dark', onSelect: () => { patch({ colorScheme: 'dark' }); refreshIfOpen(); } }
     ], cfg.colorScheme === 'dark' ? 'dark' : 'light').row);
+
+    body.appendChild(sectionTitle(L.diag));
+    body.appendChild(buildDiagnostics(L));
 
     // wire inputs
     master.input.addEventListener('change', () => patch({ enabled: master.input.checked }));
@@ -19127,4 +19635,8 @@
 
   syncGear();
 })();
+
+} catch (__tcoModErr) {
+  try { window.__tcoDiag && window.__tcoDiag.report("boost/settings-panel", __tcoModErr); } catch (__tcoE) {}
+}
 

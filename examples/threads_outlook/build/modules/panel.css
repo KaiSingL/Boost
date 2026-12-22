@@ -1,0 +1,248 @@
+/* ============================================================
+ * Boost settings panel styles — appended after app/styles.css.
+ * Fluent look matching #tco-app-root tokens; .is-dark overrides.
+ * ============================================================ */
+
+.tco-gear-btn {
+  --pg-accent: #0f6cbd;
+  --pg-ink: #242424;
+  --pg-surface: #ffffff;
+  --pg-border: #e1dfdd;
+  position: fixed;
+  right: 14px;
+  bottom: 14px;
+  z-index: 2147483640;
+  width: 36px;
+  height: 36px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--pg-border);
+  border-radius: 50%;
+  background: var(--pg-surface);
+  color: var(--pg-ink);
+  cursor: pointer;
+  opacity: 0.45;
+  transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.14);
+  padding: 0;
+}
+.tco-gear-btn:hover { opacity: 1; background: #f3f2f1; }
+.tco-gear-btn:focus-visible { opacity: 1; outline: 2px solid var(--pg-accent); outline-offset: 2px; }
+
+html.tco-dark .tco-gear-btn,
+.tco-gear-btn.is-dark {
+  --pg-surface: #2b2b2b;
+  --pg-ink: #f0f0f0;
+  --pg-border: #404040;
+}
+html.tco-dark .tco-gear-btn:hover,
+.tco-gear-btn.is-dark:hover { background: #333; }
+
+.tco-panel-root {
+  --pp-chrome: #f3f2f1;
+  --pp-surface: #ffffff;
+  --pp-subtle: #faf9f8;
+  --pp-hover: #edebe9;
+  --pp-border: #e1dfdd;
+  --pp-border-strong: #c8c6c4;
+  --pp-accent: #0f6cbd;
+  --pp-accent-hover: #115ea3;
+  --pp-ink: #242424;
+  --pp-ink-muted: #616161;
+  position: fixed;
+  inset: 0;
+  z-index: 2147483640;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.32);
+  font-family: var(--tco-font, 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif);
+  font-size: 13px;
+  color: var(--pp-ink);
+}
+
+.tco-panel-root.is-dark {
+  --pp-chrome: #202020;
+  --pp-surface: #2b2b2b;
+  --pp-subtle: #252525;
+  --pp-hover: #333;
+  --pp-border: #404040;
+  --pp-border-strong: #5a5a5a;
+  --pp-accent: #2899f5;
+  --pp-accent-hover: #47a7f7;
+  --pp-ink: #f0f0f0;
+  --pp-ink-muted: #adadad;
+}
+
+.tco-panel-card {
+  width: min(440px, calc(100vw - 32px));
+  max-height: min(640px, calc(100vh - 48px));
+  display: flex;
+  flex-direction: column;
+  background: var(--pp-surface);
+  border: 1px solid var(--pp-border);
+  border-radius: 8px;
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.28);
+}
+
+.tco-p-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 14px 16px 10px;
+  border-bottom: 1px solid var(--pp-border);
+}
+.tco-p-h1 { font-size: 15px; font-weight: 600; color: var(--pp-ink); }
+
+.tco-p-close {
+  width: 28px; height: 28px;
+  border: 0; border-radius: 4px;
+  background: transparent;
+  color: var(--pp-ink-muted);
+  font-size: 18px; line-height: 1;
+  cursor: pointer;
+}
+.tco-p-close:hover { background: var(--pp-hover); color: var(--pp-ink); }
+.tco-p-close:focus-visible { outline: 2px solid var(--pp-accent); outline-offset: 1px; }
+
+.tco-p-body { padding: 12px 16px 16px; overflow-y: auto; }
+
+.tco-p-section {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--pp-ink-muted);
+}
+.tco-p-section:first-child { margin-top: 2px; }
+
+.tco-p-row { display: flex; align-items: center; min-height: 34px; gap: 8px; }
+.tco-p-row input[type="checkbox"] {
+  width: 16px; height: 16px;
+  margin: 0 8px 0 0;
+  accent-color: var(--pp-accent);
+  flex: none;
+}
+.tco-p-row label { cursor: pointer; color: var(--pp-ink); }
+
+.tco-p-text { justify-content: space-between; }
+.tco-p-text label { flex: 1; color: var(--pp-ink); cursor: default; }
+.tco-p-text input {
+  width: 55%;
+  flex: none;
+  padding: 5px 8px;
+  font: inherit;
+  color: var(--pp-ink);
+  background: var(--pp-subtle);
+  border: 1px solid var(--pp-border-strong);
+  border-radius: 4px;
+}
+.tco-p-text input:focus {
+  outline: none;
+  border-color: var(--pp-accent);
+  box-shadow: inset 0 0 0 1px var(--pp-accent);
+}
+
+.tco-p-seg { justify-content: space-between; }
+.tco-p-seg-label { color: var(--pp-ink); }
+.tco-p-seg > .tco-p-seg-btns:only-child { margin-left: auto; }
+.tco-p-seg-btns { display: flex; gap: 4px; }
+.tco-p-seg-btn {
+  padding: 4px 12px;
+  font: inherit;
+  color: var(--pp-ink);
+  background: transparent;
+  border: 1px solid var(--pp-border-strong);
+  border-bottom-color: var(--pp-accent);
+  border-radius: 0;
+  cursor: pointer;
+}
+.tco-p-seg-btn + .tco-p-seg-btn { margin-left: -1px; }
+.tco-p-seg-btn.is-selected {
+  background: var(--pp-subtle);
+  border-color: var(--pp-accent);
+  border-bottom: 2px solid var(--pp-accent);
+  font-weight: 600;
+}
+.tco-p-seg-btn:focus-visible { outline: 2px solid var(--pp-accent); outline-offset: 1px; }
+
+
+/* ---- Diagnostics section (settings panel) ---- */
+.tco-p-diag { display: flex; flex-direction: column; gap: 4px; }
+.tco-p-diag-line {
+  font-size: 12px;
+  color: var(--pp-ink-muted);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.tco-p-diag-errors {
+  max-height: 110px;
+  overflow-y: auto;
+  margin: 2px 0;
+  padding: 6px 8px;
+  background: var(--pp-subtle);
+  border: 1px solid var(--pp-border);
+  border-radius: 4px;
+}
+.tco-p-diag-err {
+  font-size: 11px;
+  color: var(--pp-ink-muted);
+  line-height: 1.5;
+  word-break: break-all;
+}
+.tco-p-diag-copy { align-self: flex-start; margin-top: 4px; }
+
+/* ---- Watchdog banner (empty-feed data-source guard) ---- */
+.tco-watch-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 64px;
+  transform: translateX(-50%);
+  z-index: 2147483641;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: min(760px, calc(100vw - 32px));
+  padding: 10px 14px;
+  background: #fff4ce;
+  border: 1px solid #f2e3b3;
+  border-radius: 6px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+  color: #3a2e00;
+  font-family: var(--tco-font, 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif);
+  font-size: 13px;
+  line-height: 1.4;
+}
+html.tco-dark .tco-watch-banner {
+  background: #3a3316;
+  border-color: #5a4e1e;
+  color: #f6e7a8;
+}
+.tco-watch-text { flex: 1; min-width: 0; }
+.tco-watch-btn {
+  padding: 4px 12px;
+  font: inherit;
+  cursor: pointer;
+  color: inherit;
+  background: rgba(255, 255, 255, 0.6);
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  white-space: nowrap;
+}
+.tco-watch-btn:hover { background: rgba(255, 255, 255, 0.9); }
+html.tco-dark .tco-watch-btn { background: rgba(0, 0, 0, 0.2); }
+.tco-watch-close {
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+  opacity: 0.7;
+}
+.tco-watch-close:hover { opacity: 1; }

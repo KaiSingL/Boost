@@ -5,3 +5,4 @@
 tools/boostdev/state/
 
 /bridge-config.json
+examples/threads_outlook/build/.src/
