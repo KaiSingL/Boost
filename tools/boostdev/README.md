@@ -9,7 +9,7 @@ into Boost, reloads the tab, and reads Boost logs. No popup clicking, no
 hand-written automation glue.
 
 Step-by-step workflow for agents building Boost scripts:
-`.opencode/skills/boost-script-dev/SKILL.md`.
+`.agents/skills/boost-script-dev/SKILL.md`.
 
 ## Drivers
 
